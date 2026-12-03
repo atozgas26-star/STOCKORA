@@ -466,3 +466,51 @@ test("Validation bounds reject future timestamps and @DocumentId id fields", asy
       })
   );
 });
+
+test("Configurable SaaS tiers & negative-stock policy allowed; suspended admin cannot self-reactivate", async () => {
+  await seedCompany(COMPANY_A, ALICE_UID, [ALICE_UID], [ALICE_UID]);
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const superAdminDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, {
+      email: "atozgas26@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  // Company Admin enables negative-stock policy & updates to STANDARD tier while ACTIVE -> succeeds
+  await assertSucceeds(
+    aliceDb.collection("companies").doc(COMPANY_A).update({
+      allowNegativeStock: true,
+      planTier: "STANDARD",
+      maxStorageMb: 5120,
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // Super Admin suspends Company A -> succeeds
+  await assertSucceeds(
+    superAdminDb.collection("companies").doc(COMPANY_A).update({
+      subscriptionStatus: "SUSPENDED",
+      subscriptionExpiryIso: "2027-01-01",
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Suspended Company Admin CANNOT self-reactivate or modify company settings
+  await assertFails(
+    aliceDb.collection("companies").doc(COMPANY_A).update({
+      subscriptionStatus: "ACTIVE",
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Verified Super Admin CAN reactivate Company A on PROFESSIONAL tier
+  await assertSucceeds(
+    superAdminDb.collection("companies").doc(COMPANY_A).update({
+      subscriptionStatus: "ACTIVE",
+      planTier: "PROFESSIONAL",
+      updatedAt: pastDate(100),
+    })
+  );
+});
+

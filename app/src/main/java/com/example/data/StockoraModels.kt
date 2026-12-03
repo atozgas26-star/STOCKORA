@@ -130,44 +130,63 @@ enum class CustomFieldType(val label: String) {
 
 enum class PlanTier(
     val label: String,
-    val priceMonthlyUsd: Int,
     val defaultMaxUsers: Int,
     val defaultMaxProducts: Int,
     val defaultMaxWarehouses: Int,
+    val defaultMaxStorageMb: Int,
     val highlights: List<String>
 ) {
-    FREE(
-        "Free",
-        0,
+    FREE_TRIAL(
+        "Free Trial",
         3,
-        100,
+        150,
         1,
-        listOf("Up to 3 users", "Up to 100 products", "1 warehouse", "Core reports")
+        250,
+        listOf("Up to 3 users", "Up to 150 products", "1 warehouse", "Core reports & trial access")
     ),
-    PRO(
-        "Pro",
-        29,
-        15,
-        2500,
-        5,
-        listOf("Up to 15 users", "2,500 products", "QR & Barcode engine", "Brand customization & CSV/PDF")
+    BASIC(
+        "Basic",
+        8,
+        1000,
+        3,
+        1024,
+        listOf("Up to 8 users", "1,000 products", "3 locations", "QR labels & CSV/PDF export")
     ),
-    BUSINESS(
-        "Business",
-        79,
-        50,
+    STANDARD(
+        "Standard",
+        20,
+        5000,
+        10,
+        5120,
+        listOf("Up to 20 users", "5,000 products", "10 locations", "Brand theming & full finance")
+    ),
+    PROFESSIONAL(
+        "Professional",
+        75,
         25000,
-        25,
+        30,
+        20480,
         listOf("Multi-branch & vehicles", "Smart Exchange Engine", "Custom RBAC & fields", "Approval workflows")
     ),
     ENTERPRISE(
         "Enterprise",
-        199,
         500,
         500000,
         250,
-        listOf("Custom global scale", "Dedicated SLA", "Multi-tenant analytics", "Enterprise compliance")
-    )
+        102400,
+        listOf("Custom global scale", "Dedicated SLA", "Multi-tenant governance", "Enterprise compliance")
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): PlanTier = when (raw?.trim()?.uppercase()) {
+            "FREE_TRIAL", "FREE" -> FREE_TRIAL
+            "BASIC" -> BASIC
+            "STANDARD", "PRO" -> STANDARD
+            "PROFESSIONAL", "BUSINESS" -> PROFESSIONAL
+            "ENTERPRISE" -> ENTERPRISE
+            else -> FREE_TRIAL
+        }
+    }
 }
 
 enum class DashboardWidgetKey(val label: String) {
@@ -264,11 +283,14 @@ data class Company(
     val enableQrTracking: Boolean = true,
     val enableExchangeEngine: Boolean = false,
     val enableFinancialModule: Boolean = true,
-    val planTier: String = PlanTier.PRO.name,
+    val allowNegativeStock: Boolean = false,
+    val planTier: String = PlanTier.FREE_TRIAL.name,
     val subscriptionStatus: String = "TRIAL",
-    val maxUsers: Long = 15L,
-    val maxProducts: Long = 2500L,
-    val maxWarehouses: Long = 5L,
+    val subscriptionExpiryIso: String? = null,
+    val maxUsers: Long = 20L,
+    val maxProducts: Long = 5000L,
+    val maxWarehouses: Long = 10L,
+    val maxStorageMb: Long = 5120L,
     val dashboardWidgets: List<String> = DefaultDashboardWidgets,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

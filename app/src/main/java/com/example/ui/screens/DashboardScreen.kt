@@ -121,6 +121,37 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Tenant Suspension / Expiry Notice Banner
+        if (state.isTenantSuspended) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = StockoraCrimson.copy(alpha = 0.14f)),
+                    border = BorderStroke(1.dp, StockoraCrimson)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = "Workspace suspended", tint = StockoraCrimson)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Workspace ${company.subscriptionStatus}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = StockoraCrimson
+                            )
+                            Text(
+                                text = "Subscription requires renewal or Super Admin reactivation before plan changes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Executive Tenant Hero Card
         item {
             Card(
@@ -192,15 +223,22 @@ fun DashboardScreen(
                                     )
                                 }
                             }
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.White.copy(alpha = 0.16f)
-                            ) {
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color.White.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = com.example.data.PlanTier.fromRaw(company.planTier).label.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
                                 Text(
-                                    text = company.planTier,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    text = state.currentMemberRoleLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.82f)
                                 )
                             }
                         }
@@ -243,31 +281,41 @@ fun DashboardScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 StockoraSectionHeader(title = strings.quickActions)
+                val perms = state.currentPermissions
+                val canSell = isAdmin || "CREATE_SALES" in perms
+                val canPurchase = isAdmin || "CREATE_PURCHASES" in perms
+                val canTransfer = isAdmin || "APPROVE_TRANSFERS" in perms || "EDIT_INVENTORY" in perms
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    QuickActionTile(
-                        label = strings.newSale,
-                        icon = Icons.Default.PointOfSale,
-                        tint = StockoraEmerald,
-                        onClick = onQuickSale,
-                        modifier = Modifier.weight(1f).testTag("quick_new_sale_btn")
-                    )
-                    QuickActionTile(
-                        label = strings.newPurchase,
-                        icon = Icons.Default.ShoppingCart,
-                        tint = MaterialTheme.colorScheme.primary,
-                        onClick = onQuickPurchase,
-                        modifier = Modifier.weight(1f).testTag("quick_new_purchase_btn")
-                    )
-                    QuickActionTile(
-                        label = strings.stockTransfer,
-                        icon = Icons.Default.SwapHoriz,
-                        tint = StockoraSkyAccent,
-                        onClick = onQuickTransfer,
-                        modifier = Modifier.weight(1f).testTag("quick_transfer_btn")
-                    )
+                    if (canSell) {
+                        QuickActionTile(
+                            label = strings.newSale,
+                            icon = Icons.Default.PointOfSale,
+                            tint = StockoraEmerald,
+                            onClick = onQuickSale,
+                            modifier = Modifier.weight(1f).testTag("quick_new_sale_btn")
+                        )
+                    }
+                    if (canPurchase) {
+                        QuickActionTile(
+                            label = strings.newPurchase,
+                            icon = Icons.Default.ShoppingCart,
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = onQuickPurchase,
+                            modifier = Modifier.weight(1f).testTag("quick_new_purchase_btn")
+                        )
+                    }
+                    if (canTransfer) {
+                        QuickActionTile(
+                            label = strings.stockTransfer,
+                            icon = Icons.Default.SwapHoriz,
+                            tint = StockoraSkyAccent,
+                            onClick = onQuickTransfer,
+                            modifier = Modifier.weight(1f).testTag("quick_transfer_btn")
+                        )
+                    }
                     if (company.enableQrTracking) {
                         QuickActionTile(
                             label = strings.qrLookup,

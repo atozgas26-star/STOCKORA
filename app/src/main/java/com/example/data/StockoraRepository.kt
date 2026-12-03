@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.util.FinancialCalculator
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -226,11 +227,13 @@ class StockoraRepository(
                     "enableQrTracking" to enableQrTracking,
                     "enableExchangeEngine" to enableExchangeEngine,
                     "enableFinancialModule" to true,
+                    "allowNegativeStock" to false,
                     "planTier" to planTier.name,
-                    "subscriptionStatus" to if (planTier == PlanTier.FREE) "ACTIVE" else "TRIAL",
+                    "subscriptionStatus" to if (planTier == PlanTier.FREE_TRIAL) "TRIAL" else "ACTIVE",
                     "maxUsers" to planTier.defaultMaxUsers.toLong(),
                     "maxProducts" to planTier.defaultMaxProducts.toLong(),
                     "maxWarehouses" to planTier.defaultMaxWarehouses.toLong(),
+                    "maxStorageMb" to planTier.defaultMaxStorageMb.toLong(),
                     "dashboardWidgets" to defaultWidgets,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -685,7 +688,12 @@ class StockoraRepository(
             val batch = db.batch()
             val companyRef = db.collection("companies").document(company.id)
             products.forEach { product ->
-                val newStock = (product.currentStock + deltaPerItem).coerceAtLeast(0.0)
+                val newStock = FinancialCalculator.validateStockMutation(
+                    productName = product.name,
+                    currentStock = product.currentStock,
+                    delta = deltaPerItem,
+                    allowNegativeStock = company.allowNegativeStock
+                )
                 batch.update(
                     companyRef.collection("products").document(product.id),
                     mapOf("currentStock" to newStock, "updatedAt" to FieldValue.serverTimestamp())
@@ -827,7 +835,12 @@ class StockoraRepository(
         return try {
             val uid = requireUserId()
             require(signedDelta != 0.0) { "Adjustment quantity cannot be zero" }
-            val nextStock = (product.currentStock + signedDelta).coerceAtLeast(0.0)
+            val nextStock = FinancialCalculator.validateStockMutation(
+                productName = product.name,
+                currentStock = product.currentStock,
+                delta = signedDelta,
+                allowNegativeStock = company.allowNegativeStock
+            )
             val companyRef = db.collection("companies").document(company.id)
             val batch = db.batch()
             batch.update(
@@ -948,25 +961,20 @@ class StockoraRepository(
             val uid = requireUserId()
             require(lines.isNotEmpty()) { "Add at least one product line" }
 
-            val subtotal = lines.sumOf { it.quantity * it.unitPrice }
-            val taxableBase = (subtotal - discountAmount).coerceAtLeast(0.0)
-            val taxAmount = if (company.taxInclusive) {
-                taxableBase - (taxableBase / (1.0 + (company.taxRatePercent / 100.0)))
-            } else {
-                taxableBase * (company.taxRatePercent / 100.0)
-            }
-            val grandTotal = if (company.taxInclusive) {
-                taxableBase + deliveryCharge
-            } else {
-                taxableBase + taxAmount + deliveryCharge
-            }
-            val paidAmount = when (paymentMode) {
-                PaymentMode.CASH, PaymentMode.BANK -> grandTotal
-                PaymentMode.CREDIT -> 0.0
-                PaymentMode.PARTIAL -> paidAmountInput.coerceIn(0.0, grandTotal)
-                PaymentMode.NONE -> 0.0
-            }
-            val balanceDue = (grandTotal - paidAmount).coerceAtLeast(0.0)
+            val totals = FinancialCalculator.calculateTransactionTotals(
+                lines = lines,
+                discountAmount = discountAmount,
+                deliveryCharge = deliveryCharge,
+                taxRatePercent = company.taxRatePercent,
+                taxInclusive = company.taxInclusive,
+                paymentMode = paymentMode,
+                paidAmountInput = paidAmountInput
+            )
+            val subtotal = totals.subtotal
+            val taxAmount = totals.taxAmount
+            val grandTotal = totals.grandTotal
+            val paidAmount = totals.paidAmount
+            val balanceDue = totals.balanceDue
             val totalQty = lines.sumOf { it.quantity }
             val totalReturnedEmpties = lines.sumOf { it.returnedEmptyQty }
 
@@ -1038,7 +1046,12 @@ class StockoraRepository(
                     TxType.PURCHASE -> -line.returnedEmptyQty
                     else -> 0.0
                 }
-                val nextFull = (line.product.currentStock + deltaFull).coerceAtLeast(0.0)
+                val nextFull = FinancialCalculator.validateStockMutation(
+                    productName = line.product.name,
+                    currentStock = line.product.currentStock,
+                    delta = deltaFull,
+                    allowNegativeStock = company.allowNegativeStock
+                )
                 val nextEmpty = (line.product.emptyStock + deltaEmpty).coerceAtLeast(0.0)
                 batch.update(
                     prodRef,

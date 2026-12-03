@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,10 +52,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.auth.GoogleAuthHelper
 import com.example.localization.LocalStockoraStrings
@@ -116,8 +115,8 @@ fun AuthScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.stockora_icon_fg_1796281231493),
+                    AsyncImage(
+                        model = R.drawable.stockora_icon_fg_1796281231493,
                         contentDescription = "Stockora logo",
                         modifier = Modifier
                             .size(44.dp)
@@ -161,8 +160,8 @@ fun AuthScreen(
                         .fillMaxWidth()
                         .height(190.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.stockora_hero_banner_1796281232759),
+                    AsyncImage(
+                        model = R.drawable.stockora_hero_banner_1796281232759,
                         contentDescription = "Stockora global supply chain banner",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop

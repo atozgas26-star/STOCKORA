@@ -114,7 +114,7 @@ fun OnboardingWizardScreen(
 
     var selectedPalette by remember { mutableStateOf(BrandPalettePresets.first()) }
     var logoUri by remember { mutableStateOf<String?>(null) }
-    var selectedPlan by remember { mutableStateOf(PlanTier.PRO) }
+    var selectedPlan by remember { mutableStateOf(PlanTier.FREE_TRIAL) }
     var includeStarterCatalog by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
@@ -444,7 +444,7 @@ fun OnboardingWizardScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "${plan.label} · ${if (plan.priceMonthlyUsd == 0) "Free" else "$${plan.priceMonthlyUsd}/mo (14-day trial)"}",
+                                            text = "${plan.label} · Up to ${plan.defaultMaxUsers} users · ${plan.defaultMaxStorageMb} MB",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                         )
                                         Text(

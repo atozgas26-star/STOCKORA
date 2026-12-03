@@ -103,8 +103,8 @@ service cloud.firestore {
              data.currencyCode is string && data.currencyCode.size() >= 2 && data.currencyCode.size() <= 8 &&
              data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 8 &&
              data.languageDefault in ['en', 'ar', 'ml', 'ta', 'hi', 'ps'] &&
-             data.planTier in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE'] &&
-             data.subscriptionStatus in ['TRIAL', 'ACTIVE', 'GRACE', 'SUSPENDED'] &&
+             data.planTier in ['FREE_TRIAL', 'BASIC', 'STANDARD', 'PROFESSIONAL', 'ENTERPRISE', 'FREE', 'PRO', 'BUSINESS'] &&
+             data.subscriptionStatus in ['TRIAL', 'ACTIVE', 'GRACE', 'SUSPENDED', 'EXPIRED'] &&
              isValidTs(data.createdAt) &&
              isValidTs(data.updatedAt);
     }
@@ -115,6 +115,9 @@ service cloud.firestore {
              (!('primaryColorHex' in data) || (data.primaryColorHex is string && data.primaryColorHex.size() <= 16)) &&
              (!('secondaryColorHex' in data) || (data.secondaryColorHex is string && data.secondaryColorHex.size() <= 16)) &&
              (!('accentColorHex' in data) || (data.accentColorHex is string && data.accentColorHex.size() <= 16)) &&
+             (!('allowNegativeStock' in data) || data.allowNegativeStock is bool) &&
+             (!('maxStorageMb' in data) || (data.maxStorageMb is int && data.maxStorageMb >= 0 && data.maxStorageMb <= 1000000)) &&
+             isValidOptStr(data, 'subscriptionExpiryIso', 32) &&
              (!('dashboardWidgets' in data) || isValidStrList(data.dashboardWidgets, 20));
     }
 
@@ -352,8 +355,9 @@ service cloud.firestore {
                          'languageDefault', 'taxName', 'taxRatePercent', 'taxInclusive', 'invoicePrefix',
                          'address', 'phone', 'email', 'website', 'registrationNumber', 'logoUri',
                          'primaryColorHex', 'secondaryColorHex', 'accentColorHex', 'darkThemeDefault',
-                         'enableQrTracking', 'enableExchangeEngine', 'enableFinancialModule',
-                         'planTier', 'subscriptionStatus', 'maxUsers', 'maxProducts', 'maxWarehouses',
+                         'enableQrTracking', 'enableExchangeEngine', 'enableFinancialModule', 'allowNegativeStock',
+                         'planTier', 'subscriptionStatus', 'subscriptionExpiryIso',
+                         'maxUsers', 'maxProducts', 'maxWarehouses', 'maxStorageMb',
                          'dashboardWidgets', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidCompany(incoming());
@@ -363,19 +367,21 @@ service cloud.firestore {
                        isValidCompany(incoming()) &&
                        incoming().ownerId == existing().ownerId &&
                        incoming().createdAt == existing().createdAt && (
-                         // Platform Super Admin full subscription/status management
+                         // Platform Super Admin full subscription/status/quota management
                          isSuperAdmin() ||
-                         // Company Admin workspace configuration & branding update
+                         // Company Admin workspace configuration & branding update (cannot lift suspension)
                          (
                            request.auth.uid in existing().adminUids &&
+                           existing().subscriptionStatus != 'SUSPENDED' &&
+                           incoming().subscriptionStatus == existing().subscriptionStatus &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'name', 'businessType', 'industry', 'country', 'currencyCode', 'currencySymbol',
                              'timeZone', 'dateFormat', 'languageDefault', 'taxName', 'taxRatePercent',
                              'taxInclusive', 'invoicePrefix', 'address', 'phone', 'email', 'website',
                              'registrationNumber', 'logoUri', 'primaryColorHex', 'secondaryColorHex',
                              'accentColorHex', 'darkThemeDefault', 'enableQrTracking',
-                             'enableExchangeEngine', 'enableFinancialModule', 'dashboardWidgets',
-                             'planTier', 'subscriptionStatus', 'maxUsers', 'maxProducts', 'maxWarehouses',
+                             'enableExchangeEngine', 'enableFinancialModule', 'allowNegativeStock',
+                             'dashboardWidgets', 'planTier', 'maxUsers', 'maxProducts', 'maxWarehouses', 'maxStorageMb',
                              'memberUids', 'adminUids', 'updatedAt'
                            ])
                          )

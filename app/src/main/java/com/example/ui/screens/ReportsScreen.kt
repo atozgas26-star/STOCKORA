@@ -55,6 +55,7 @@ import com.example.ui.theme.StockoraCrimson
 import com.example.ui.theme.StockoraEmerald
 import com.example.ui.theme.StockoraSkyAccent
 import com.example.ui.theme.StockoraTeal
+import com.example.util.FinancialCalculator
 import com.example.util.FormatUtils
 import com.example.viewmodel.WorkspaceUiState
 import java.util.concurrent.TimeUnit
@@ -84,12 +85,15 @@ fun ReportsScreen(
         FormatUtils.computeChronologicalBuckets(filteredTx, selectedRangeDays)
     }
 
-    val totalSales = filteredTx.filter { it.txType == TxType.SALE.name || it.txType == TxType.EXCHANGE.name }.sumOf { it.totalAmount }
-    val totalPurchases = filteredTx.filter { it.txType == TxType.PURCHASE.name }.sumOf { it.totalAmount }
-    val totalExpenses = filteredTx.filter { it.txType == TxType.EXPENSE.name }.sumOf { it.totalAmount }
+    val cashbook = remember(filteredTx) {
+        FinancialCalculator.calculateCashbookSummary(filteredTx)
+    }
+    val totalSales = cashbook.grossSales
+    val totalPurchases = cashbook.totalPurchases
+    val totalExpenses = cashbook.totalExpenses
     val totalCollected = filteredTx.filter { it.txType == TxType.PAYMENT_IN.name }.sumOf { it.totalAmount }
-    val totalTaxCollected = filteredTx.filter { it.txType == TxType.SALE.name }.sumOf { it.taxAmount }
-    val netProfit = totalSales - totalPurchases - totalExpenses
+    val totalTaxCollected = cashbook.totalTaxCollected
+    val netProfit = cashbook.netOperatingProfit
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -167,6 +171,7 @@ fun ReportsScreen(
             ) {
                 listOf(
                     "FINANCIAL" to "P&L & Tax",
+                    "CASHBOOK" to "Cashbook",
                     "INVENTORY" to "Stock Valuation",
                     "RISKS" to "Low Stock & Expiry",
                     "LEDGER" to "Receivables & Payables",
@@ -233,6 +238,43 @@ fun ReportsScreen(
                                 salesColor = MaterialTheme.colorScheme.primary,
                                 purchaseColor = StockoraTeal
                             )
+                        }
+                    }
+                }
+            }
+
+            "CASHBOOK" -> {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Cashbook & Treasury Ledger", style = MaterialTheme.typography.titleMedium)
+                            ReportMoneyRow("Cash Inflow", cashbook.cashIn, company, StockoraEmerald)
+                            ReportMoneyRow("Bank / Card Inflow", cashbook.bankIn, company, StockoraTeal)
+                            ReportMoneyRow("Total Receipts", cashbook.totalInflow, company, StockoraEmerald)
+                            HorizontalDivider()
+                            ReportMoneyRow("Cash Outflow", cashbook.cashOut, company, StockoraAmber)
+                            ReportMoneyRow("Bank / Card Outflow", cashbook.bankOut, company, StockoraCrimson)
+                            ReportMoneyRow("Total Disbursements", cashbook.totalOutflow, company, StockoraCrimson)
+                            HorizontalDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Net Cashflow", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    FormatUtils.formatCurrency(cashbook.netCashflow, company.currencySymbol, company.currencyCode),
+                                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = if (cashbook.netCashflow >= 0) StockoraEmerald else StockoraCrimson
+                                )
+                            }
                         }
                     }
                 }

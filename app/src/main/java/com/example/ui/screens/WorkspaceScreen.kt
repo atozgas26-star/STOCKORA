@@ -264,6 +264,16 @@ fun WorkspaceScreen(
                                 )
                             }
                         )
+                        ModuleToggleRow(
+                            title = "Allow Negative Stock Deductions",
+                            checked = company.allowNegativeStock,
+                            onCheckedChange = {
+                                viewModel.updateCompanyBrandingAndConfig(
+                                    mapOf("allowNegativeStock" to it),
+                                    "Set allowNegativeStock=$it"
+                                )
+                            }
+                        )
                     }
                 }
             }
@@ -450,30 +460,38 @@ fun WorkspaceScreen(
                         StatusPill("${company.planTier} · ${company.subscriptionStatus}", StockoraEmerald)
                     }
 
+                    val activeTier = PlanTier.fromRaw(company.planTier)
                     QuotaBar("Products", state.products.size, company.maxProducts.toInt())
                     QuotaBar("Team Members", state.members.size, company.maxUsers.toInt())
                     QuotaBar("Warehouses", state.warehouses.size, company.maxWarehouses.toInt())
+                    Text(
+                        text = "Storage Allocation: ${company.maxStorageMb} MB" +
+                            if (!company.subscriptionExpiryIso.isNullOrBlank()) " · Renewal/Expiry: ${company.subscriptionExpiryIso}" else " · Custom Commercial Terms",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
-                    if (isAdmin) {
+                    if (isAdmin && !state.isTenantSuspended) {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             PlanTier.entries.forEach { tier ->
                                 FilterChip(
-                                    selected = company.planTier == tier.name,
+                                    selected = activeTier == tier,
                                     onClick = {
                                         viewModel.updateCompanyBrandingAndConfig(
                                             updates = mapOf(
                                                 "planTier" to tier.name,
                                                 "maxUsers" to tier.defaultMaxUsers.toLong(),
                                                 "maxProducts" to tier.defaultMaxProducts.toLong(),
-                                                "maxWarehouses" to tier.defaultMaxWarehouses.toLong()
+                                                "maxWarehouses" to tier.defaultMaxWarehouses.toLong(),
+                                                "maxStorageMb" to tier.defaultMaxStorageMb.toLong()
                                             ),
                                             auditSummary = "Switched plan tier to ${tier.label}"
                                         )
                                     },
-                                    label = { Text("${tier.label} ($${tier.priceMonthlyUsd}/mo)") }
+                                    label = { Text(tier.label) }
                                 )
                             }
                         }
@@ -870,7 +888,29 @@ fun WorkspaceScreen(
                                         if (tenant.subscriptionStatus == "SUSPENDED") StockoraCrimson else StockoraEmerald
                                     )
                                 }
-                                Text("${tenant.businessType} · ${tenant.planTier} · ${tenant.country}", style = MaterialTheme.typography.bodySmall)
+                                val tenantTier = PlanTier.fromRaw(tenant.planTier)
+                                Text(
+                                    "${tenant.businessType} · ${tenantTier.label} · ${tenant.country} · ${tenant.maxUsers}u / ${tenant.maxProducts}sku",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    PlanTier.entries.forEach { tier ->
+                                        FilterChip(
+                                            selected = tenantTier == tier,
+                                            onClick = {
+                                                viewModel.superAdminUpdateCompanyStatus(
+                                                    tenant,
+                                                    tenant.subscriptionStatus,
+                                                    tier
+                                                )
+                                            },
+                                            label = { Text(tier.label) }
+                                        )
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val isSuspended = tenant.subscriptionStatus == "SUSPENDED"
                                     OutlinedButton(
@@ -878,17 +918,19 @@ fun WorkspaceScreen(
                                             viewModel.superAdminUpdateCompanyStatus(
                                                 tenant,
                                                 if (isSuspended) "ACTIVE" else "SUSPENDED",
-                                                PlanTier.entries.firstOrNull { it.name == tenant.planTier } ?: PlanTier.PRO
+                                                tenantTier
                                             )
                                         }
                                     ) {
                                         Text(if (isSuspended) "Reactivate" else "Suspend")
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            viewModel.superAdminUpdateCompanyStatus(tenant, "ACTIVE", PlanTier.ENTERPRISE)
-                                        }
-                                    ) { Text("Upgrade Enterprise") }
+                                    if (tenant.subscriptionStatus != "EXPIRED") {
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.superAdminUpdateCompanyStatus(tenant, "EXPIRED", tenantTier)
+                                            }
+                                        ) { Text("Mark Expired") }
+                                    }
                                 }
                             }
                         }

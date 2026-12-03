@@ -83,7 +83,10 @@ data class WorkspaceUiState(
     val auditLogs: List<AuditLog> = emptyList(),
     val notifications: List<AlertNotification> = emptyList(),
     val metrics: DashboardMetrics = DashboardMetrics(),
-    val superAdminMode: Boolean = false
+    val superAdminMode: Boolean = false,
+    val currentMemberRoleLabel: String = "Workspace Member",
+    val currentPermissions: Set<String> = emptySet(),
+    val isTenantSuspended: Boolean = false
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -203,12 +206,35 @@ class StockoraViewModel(
         val (parties, transactions, transfers) = trade
         val activeProducts = products.filter { !it.archived }
         val metrics = computeMetrics(activeProducts, warehouses, parties, transactions, gov.notifications)
+        val activeCompany = core.active
+        val matchedMember = gov.members.firstOrNull {
+            it.memberUid == currentUserId ||
+                (!currentUserEmail.isNullOrBlank() && it.email.equals(currentUserEmail, ignoreCase = true))
+        }
+        val isCompanyOwner = activeCompany?.ownerId == currentUserId
+        val isCompanyAdmin = activeCompany != null && currentUserId in activeCompany.adminUids
+        val resolvedRoleLabel = when {
+            isPlatformSuperAdmin -> "Platform Super Admin"
+            isCompanyOwner -> MemberRole.OWNER.label
+            isCompanyAdmin -> MemberRole.ADMIN.label
+            matchedMember != null -> matchedMember.customRoleName?.takeIf { it.isNotBlank() }
+                ?: MemberRole.entries.firstOrNull { it.name == matchedMember.role }?.label
+                ?: matchedMember.role
+            else -> MemberRole.STAFF.label
+        }
+        val resolvedPermissions = when {
+            isPlatformSuperAdmin || isCompanyOwner || isCompanyAdmin -> MemberRole.OWNER.defaultPermissions.toSet()
+            matchedMember != null && matchedMember.active -> matchedMember.permissions.toSet()
+            else -> MemberRole.STAFF.defaultPermissions.toSet()
+        }
+        val suspended = activeCompany?.subscriptionStatus.equals("SUSPENDED", ignoreCase = true) ||
+            activeCompany?.subscriptionStatus.equals("EXPIRED", ignoreCase = true)
         WorkspaceUiState(
             loading = core.companies == null,
             errorMessage = err,
             userProfile = core.profile,
             companies = core.companies.orEmpty(),
-            activeCompany = core.active,
+            activeCompany = activeCompany,
             allPlatformCompanies = core.allPlatform,
             products = products,
             categories = categories,
@@ -221,7 +247,10 @@ class StockoraViewModel(
             auditLogs = gov.auditLogs,
             notifications = gov.notifications,
             metrics = metrics,
-            superAdminMode = isPlatformSuperAdmin
+            superAdminMode = isPlatformSuperAdmin,
+            currentMemberRoleLabel = resolvedRoleLabel,
+            currentPermissions = resolvedPermissions,
+            isTenantSuspended = suspended
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WorkspaceUiState())
 
@@ -314,17 +343,27 @@ class StockoraViewModel(
         }
     }
 
-    fun superAdminUpdateCompanyStatus(targetCompany: Company, newStatus: String, newPlan: PlanTier) {
+    fun superAdminUpdateCompanyStatus(
+        targetCompany: Company,
+        newStatus: String,
+        newPlan: PlanTier,
+        expiryIso: String? = targetCompany.subscriptionExpiryIso
+    ) {
         launchAction("Updated ${targetCompany.name} subscription") {
+            val updates = mutableMapOf<String, Any>(
+                "subscriptionStatus" to newStatus,
+                "planTier" to newPlan.name,
+                "maxUsers" to newPlan.defaultMaxUsers.toLong(),
+                "maxProducts" to newPlan.defaultMaxProducts.toLong(),
+                "maxWarehouses" to newPlan.defaultMaxWarehouses.toLong(),
+                "maxStorageMb" to newPlan.defaultMaxStorageMb.toLong()
+            )
+            if (!expiryIso.isNullOrBlank()) {
+                updates["subscriptionExpiryIso"] = expiryIso.trim().take(32)
+            }
             repository.updateCompanySettings(
                 companyId = targetCompany.id,
-                updates = mapOf(
-                    "subscriptionStatus" to newStatus,
-                    "planTier" to newPlan.name,
-                    "maxUsers" to newPlan.defaultMaxUsers.toLong(),
-                    "maxProducts" to newPlan.defaultMaxProducts.toLong(),
-                    "maxWarehouses" to newPlan.defaultMaxWarehouses.toLong()
-                ),
+                updates = updates,
                 auditSummary = "Super Admin set status=$newStatus, plan=${newPlan.name}",
                 memberUids = targetCompany.memberUids
             )

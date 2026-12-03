@@ -70,6 +70,7 @@ import com.example.ui.theme.StockoraCrimson
 import com.example.ui.theme.StockoraEmerald
 import com.example.ui.theme.StockoraSkyAccent
 import com.example.ui.theme.StockoraTeal
+import com.example.util.FinancialCalculator
 import com.example.util.FormatUtils
 import com.example.viewmodel.StockoraViewModel
 import com.example.viewmodel.WorkspaceUiState
@@ -524,16 +525,20 @@ private fun MultiItemTransactionDialog(
     var notes by remember { mutableStateOf("") }
     var requireApproval by remember { mutableStateOf(false) }
 
-    val subtotal = lines.sumOf { it.quantity * it.unitPrice }
     val discount = discountText.toDoubleOrNull() ?: 0.0
     val delivery = deliveryText.toDoubleOrNull() ?: 0.0
-    val taxable = (subtotal - discount).coerceAtLeast(0.0)
-    val tax = if (company.taxInclusive) {
-        taxable - (taxable / (1.0 + company.taxRatePercent / 100.0))
-    } else {
-        taxable * (company.taxRatePercent / 100.0)
-    }
-    val grandTotal = if (company.taxInclusive) taxable + delivery else taxable + tax + delivery
+    val totals = FinancialCalculator.calculateTransactionTotals(
+        lines = lines,
+        discountAmount = discount,
+        deliveryCharge = delivery,
+        taxRatePercent = company.taxRatePercent,
+        taxInclusive = company.taxInclusive,
+        paymentMode = paymentMode,
+        paidAmountInput = paidText.toDoubleOrNull() ?: 0.0
+    )
+    val subtotal = totals.subtotal
+    val tax = totals.taxAmount
+    val grandTotal = totals.grandTotal
 
     AlertDialog(
         onDismissRequest = onDismiss,
