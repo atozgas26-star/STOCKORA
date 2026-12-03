@@ -196,17 +196,29 @@ jobs:
           PY
 
       - name: Restore and verify debug keystore
+        id: debug_keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
+          CREATED_DEBUG_KEYSTORE="false"
           if [ ! -f debug.keystore ] && [ -n "${DEBUG_KEYSTORE_BASE64}" ]; then
-            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > debug.keystore || rm -f debug.keystore
+            if printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > debug.keystore 2>/dev/null; then
+              chmod 600 debug.keystore
+              CREATED_DEBUG_KEYSTORE="true"
+            else
+              rm -f debug.keystore
+            fi
           elif [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+            if tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null; then
+              chmod 600 debug.keystore
+              CREATED_DEBUG_KEYSTORE="true"
+            else
+              rm -f debug.keystore
+            fi
           fi
           if [ ! -f debug.keystore ] || ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
-            echo "::warning::debug.keystore.base64 / DEBUG_KEYSTORE_BASE64 secret not found; generating a temporary debug.keystore. Add DEBUG_KEYSTORE_BASE64 in GitHub Secrets so Google Sign-In matches Firebase SHA-1."
+            echo "::warning::DEBUG_KEYSTORE_BASE64 secret not found; generating a temporary debug.keystore for preview signing. Add DEBUG_KEYSTORE_BASE64 in GitHub Secrets so Google Sign-In matches Firebase SHA-1."
             rm -f debug.keystore
             keytool -genkeypair -noprompt \
               -keystore debug.keystore \
@@ -217,11 +229,16 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            chmod 600 debug.keystore
+            CREATED_DEBUG_KEYSTORE="true"
           fi
-          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA1:" || true
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+          echo "created=${CREATED_DEBUG_KEYSTORE}" >> "$GITHUB_OUTPUT"
+          echo "Debug keystore verified."
 
       - name: Decode and verify production release keystore
+        id: release_keystore
         if: steps.metadata.outputs.signing_mode == 'production'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -229,22 +246,35 @@ jobs:
         run: |
           set -euo pipefail
           KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
-          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > "${KEYSTORE_FILE}"
-          chmod 600 "${KEYSTORE_FILE}"
+          DECODED_RELEASE_KEYSTORE="false"
+          if [ ! -f "${KEYSTORE_FILE}" ]; then
+            if ! printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > "${KEYSTORE_FILE}" 2>/dev/null; then
+              rm -f "${KEYSTORE_FILE}"
+              echo "::error::ANDROID_KEYSTORE_BASE64 could not be decoded."
+              exit 1
+            fi
+            chmod 600 "${KEYSTORE_FILE}"
+            DECODED_RELEASE_KEYSTORE="true"
+          else
+            echo "Preserving existing production keystore at ${KEYSTORE_FILE}."
+          fi
           keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${STORE_PASSWORD}" -alias upload >/dev/null
+          echo "decoded=${DECODED_RELEASE_KEYSTORE}" >> "$GITHUB_OUTPUT"
+          echo "Production release keystore verified."
 
-      - name: Clean project and run unit tests
+      - name: Clean project and run all unit tests
         run: |
           set -euo pipefail
-          TEST_ARGS=()
-          if [ -f app/src/test/java/com/example/StockoraDomainTest.kt ]; then
-            TEST_ARGS+=(--tests "com.example.StockoraDomainTest")
-          fi
-          if [ -f app/src/test/java/com/example/ExampleUnitTest.kt ]; then
-            TEST_ARGS+=(--tests "com.example.ExampleUnitTest")
-          fi
           gradle clean :app:testDebugUnitTest \
-            ${TEST_ARGS[@]+"${TEST_ARGS[@]}"} \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            --stacktrace
+
+      - name: Build Debug APK
+        run: |
+          set -euo pipefail
+          gradle :app:assembleDebug \
             --no-daemon \
             --no-configuration-cache \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
@@ -259,16 +289,6 @@ jobs:
         run: |
           set -euo pipefail
           gradle :app:assembleRelease \
-            --no-daemon \
-            --no-configuration-cache \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
-            --stacktrace
-
-      - name: Build Preview Signed APK
-        if: steps.metadata.outputs.signing_mode == 'preview'
-        run: |
-          set -euo pipefail
-          gradle :app:assembleDebug \
             --no-daemon \
             --no-configuration-cache \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
@@ -419,8 +439,16 @@ jobs:
         if: always()
         env:
           DECODED_GOOGLE_SERVICES: ${{ steps.firebase.outputs.decoded_from_secret }}
+          CREATED_DEBUG_KEYSTORE: ${{ steps.debug_keystore.outputs.created }}
+          DECODED_RELEASE_KEYSTORE: ${{ steps.release_keystore.outputs.decoded }}
         run: |
-          rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks" "${GITHUB_WORKSPACE}/release-notes.md"
+          rm -f "${GITHUB_WORKSPACE}/release-notes.md"
+          if [ "${DECODED_RELEASE_KEYSTORE}" = "true" ]; then
+            rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
+          fi
+          if [ "${CREATED_DEBUG_KEYSTORE}" = "true" ]; then
+            rm -f "${GITHUB_WORKSPACE}/debug.keystore"
+          fi
           if [ "${DECODED_GOOGLE_SERVICES}" = "true" ]; then
             rm -f "${GITHUB_WORKSPACE}/app/google-services.json"
           fi
