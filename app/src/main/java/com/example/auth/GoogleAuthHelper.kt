@@ -14,6 +14,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,13 @@ import kotlinx.coroutines.withContext
 
 object GoogleAuthHelper {
     private const val TAG = "Auth"
+
+    private fun isFirebaseInitialized(context: Context): Boolean {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            runCatching { FirebaseApp.initializeApp(context) }
+        }
+        return FirebaseApp.getApps(context).isNotEmpty()
+    }
 
     @SuppressLint("DiscouragedApi")
     private fun resolveWebClientId(context: Context): String? {
@@ -45,7 +53,11 @@ object GoogleAuthHelper {
         onUnauthenticated: () -> Unit,
         scope: CoroutineScope
     ) {
-        if (Firebase.auth.currentUser != null) {
+        if (!isFirebaseInitialized(context)) {
+            onUnauthenticated()
+            return
+        }
+        if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
             onAuthSuccess()
             return
         }
@@ -86,6 +98,10 @@ object GoogleAuthHelper {
         scope: CoroutineScope,
         onAuthCancelled: () -> Unit = {}
     ) {
+        if (!isFirebaseInitialized(context)) {
+            onAuthError("Firebase is not configured in this APK build. Add GOOGLE_SERVICES_JSON_BASE64 in GitHub Actions secrets and rebuild.")
+            return
+        }
         val clientId = resolveWebClientId(context) ?: run {
             onAuthError("Google Sign-In configuration missing: add google-services.json to enable Google Sign-In")
             return

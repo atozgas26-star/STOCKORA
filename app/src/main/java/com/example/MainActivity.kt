@@ -31,7 +31,9 @@ import com.example.ui.screens.MainShellScreen
 import com.example.ui.theme.StockoraTheme
 import com.example.viewmodel.StockoraViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
@@ -47,19 +49,40 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun StockoraRootApp() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val rootContext = LocalContext.current
+    val firebaseReady = remember(rootContext) {
+        if (FirebaseApp.getApps(rootContext).isEmpty()) {
+            runCatching { FirebaseApp.initializeApp(rootContext) }
+        }
+        FirebaseApp.getApps(rootContext).isNotEmpty()
+    }
+
+    var currentUser by remember(firebaseReady) {
+        mutableStateOf<FirebaseUser?>(
+            if (firebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        )
+    }
     var preAuthLanguage by remember { mutableStateOf("en") }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(firebaseReady) {
+        if (!firebaseReady) {
+            onDispose {}
+        } else {
+            val auth = runCatching { Firebase.auth }.getOrNull()
+            if (auth == null) {
+                onDispose {}
+            } else {
+                val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                    currentUser = firebaseAuth.currentUser
+                }
+                auth.addAuthStateListener(listener)
+                onDispose { auth.removeAuthStateListener(listener) }
+            }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
-    if (user == null) {
+    if (!firebaseReady || user == null) {
         val preStrings = remember(preAuthLanguage) { stringsForLanguage(preAuthLanguage) }
         CompositionLocalProvider(
             LocalStockoraStrings provides preStrings,
@@ -69,7 +92,16 @@ private fun StockoraRootApp() {
                 AuthScreen(
                     selectedLanguageCode = preAuthLanguage,
                     onLanguageSelected = { preAuthLanguage = it },
-                    onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+                    onAuthSuccess = {
+                        if (firebaseReady) {
+                            currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                        }
+                    },
+                    initialErrorMessage = if (!firebaseReady) {
+                        "Firebase is not configured in this APK build. Add GOOGLE_SERVICES_JSON_BASE64 in GitHub Actions secrets (or download the APK directly from AI Studio) to enable Google Sign-In and cloud sync."
+                    } else {
+                        null
+                    }
                 )
             }
         }

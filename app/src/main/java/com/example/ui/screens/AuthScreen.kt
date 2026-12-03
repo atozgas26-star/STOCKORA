@@ -69,7 +69,8 @@ import com.example.ui.theme.StockoraSapphire
 fun AuthScreen(
     selectedLanguageCode: String,
     onLanguageSelected: (String) -> Unit,
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    initialErrorMessage: String? = null
 ) {
     val strings = LocalStockoraStrings.current
     val context = LocalContext.current
@@ -77,7 +78,7 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember(initialErrorMessage) { mutableStateOf(initialErrorMessage) }
 
     LaunchedEffect(Unit) {
         GoogleAuthHelper.attemptAutoSignIn(
