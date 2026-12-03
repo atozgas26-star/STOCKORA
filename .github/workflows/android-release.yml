@@ -45,11 +45,16 @@ jobs:
           BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
           RELEASE_TAG="v${VERSION_NAME}-build.${BUILD_NUMBER}"
 
+          if [ -z "${APP_ID}" ] || [ -z "${VERSION_NAME}" ] || [ -z "${VERSION_CODE}" ]; then
+            echo "::error::Failed to parse applicationId, versionName, or versionCode from app/build.gradle.kts"
+            exit 1
+          fi
+
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${STORE_PASSWORD}" ] && [ -n "${KEY_PASSWORD}" ]; then
             SIGNING_MODE="production"
           else
             SIGNING_MODE="preview"
-            echo "::notice::Production signing secrets not configured yet. Building signed preview APK using the repository debug keystore (Google Sign-In SHA-1 pre-registered)."
+            echo "::notice::Production release signing secrets (ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set; building signed preview APK using the preserved debug keystore."
           fi
 
           GRADLE_VERSION="9.3.1"
@@ -60,6 +65,7 @@ jobs:
             fi
           fi
 
+          echo "Detected Stockora build config: applicationId=${APP_ID}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, gradle=${GRADLE_VERSION}, signingMode=${SIGNING_MODE}"
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
@@ -100,6 +106,82 @@ jobs:
         with:
           gradle-version: ${{ steps.metadata.outputs.gradle_version }}
 
+      - name: Restore and validate Firebase google-services.json
+        id: firebase
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          EXPECTED_APP_ID: ${{ steps.metadata.outputs.app_id }}
+        run: |
+          set -euo pipefail
+          DECODED_FROM_SECRET="false"
+
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]; then
+            FIRST_CHAR=$(printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '[:space:]' | cut -c1)
+            if [ "${FIRST_CHAR}" = "{" ]; then
+              printf '%s\n' "${GOOGLE_SERVICES_JSON_BASE64}" > app/google-services.json
+            else
+              printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            fi
+            chmod 600 app/google-services.json
+            DECODED_FROM_SECRET="true"
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+          fi
+
+          echo "decoded_from_secret=${DECODED_FROM_SECRET}" >> "$GITHUB_OUTPUT"
+
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::Missing Firebase configuration (app/google-services.json). Add repository secret GOOGLE_SERVICES_JSON_BASE64 in GitHub Settings -> Secrets and variables -> Actions, then re-run this workflow."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json, os, sys
+
+          expected_app_id = os.environ["EXPECTED_APP_ID"]
+          path = "app/google-services.json"
+
+          try:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception as exc:
+              print(f"::error::app/google-services.json is not valid JSON: {exc}")
+              sys.exit(1)
+
+          project_id = data.get("project_info", {}).get("project_id", "")
+          clients = data.get("client", [])
+          matched = None
+          available_pkgs = []
+
+          for client in clients:
+              pkg = client.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
+              if pkg:
+                  available_pkgs.append(pkg)
+              if pkg == expected_app_id:
+                  matched = client
+                  break
+
+          if not project_id:
+              print("::error::google-services.json is missing project_info.project_id")
+              sys.exit(1)
+
+          if matched is None:
+              print(
+                  f"::error::google-services.json does not contain a client matching applicationId '{expected_app_id}'. Found packages: {available_pkgs}"
+              )
+              sys.exit(1)
+
+          oauth_clients = matched.get("oauth_client", [])
+          has_web_client = any(c.get("client_type") == 3 for c in oauth_clients)
+          if not has_web_client:
+              print(
+                  f"::warning::No Web OAuth client (client_type=3) found for '{expected_app_id}' in google-services.json; Google Sign-In may fail."
+              )
+
+          print(
+              f"Validated google-services.json: project_id={project_id}, package_name={expected_app_id}, web_oauth_client={has_web_client}"
+          )
+          PY
+
       - name: Restore and verify debug keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
@@ -111,7 +193,7 @@ jobs:
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
           fi
           if [ ! -f debug.keystore ] || ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
-            echo "::notice::debug.keystore.base64 / DEBUG_KEYSTORE_BASE64 secret not found; generating a temporary debug.keystore for this build."
+            echo "::warning::debug.keystore.base64 / DEBUG_KEYSTORE_BASE64 secret not found; generating a temporary debug.keystore. Add DEBUG_KEYSTORE_BASE64 in GitHub Secrets so Google Sign-In matches Firebase SHA-1."
             rm -f debug.keystore
             keytool -genkeypair -noprompt \
               -keystore debug.keystore \
@@ -124,7 +206,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA1:" || true
 
       - name: Decode and verify production release keystore
         if: steps.metadata.outputs.signing_mode == 'production'
@@ -138,24 +220,7 @@ jobs:
           chmod 600 "${KEYSTORE_FILE}"
           keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${STORE_PASSWORD}" -alias upload >/dev/null
 
-      - name: Restore optional google-services.json from secret
-        env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-        run: |
-          set -euo pipefail
-          if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]; then
-            TRIMMED=$(printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | sed -e 's/^[[:space:]]*//')
-            if [[ "${TRIMMED}" == "{"* ]]; then
-              printf '%s\n' "${GOOGLE_SERVICES_JSON_BASE64}" > app/google-services.json
-            else
-              printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n ' | base64 -d > app/google-services.json
-            fi
-            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
-          elif [ ! -f app/google-services.json ]; then
-            echo "::notice::app/google-services.json is not present. Add GOOGLE_SERVICES_JSON_BASE64 in GitHub Actions secrets to bundle Firebase Auth & Firestore config in CI APKs."
-          fi
-
-      - name: Run unit tests
+      - name: Clean project and run unit tests
         run: |
           set -euo pipefail
           TEST_ARGS=()
@@ -165,7 +230,7 @@ jobs:
           if [ -f app/src/test/java/com/example/ExampleUnitTest.kt ]; then
             TEST_ARGS+=(--tests "com.example.ExampleUnitTest")
           fi
-          gradle :app:testDebugUnitTest \
+          gradle clean :app:testDebugUnitTest \
             ${TEST_ARGS[@]+"${TEST_ARGS[@]}"} \
             --no-daemon \
             --no-configuration-cache \
@@ -196,29 +261,67 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             --stacktrace
 
-      - name: Verify APK signature and package STOCKORA-release.apk
+      - name: Verify APK signature, metadata, Firebase resources & package STOCKORA-release.apk
         id: artifact
+        env:
+          EXPECTED_APP_ID: ${{ steps.metadata.outputs.app_id }}
+          EXPECTED_VERSION_NAME: ${{ steps.metadata.outputs.version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.metadata.outputs.version_code }}
+          SIGNING_MODE: ${{ steps.metadata.outputs.signing_mode }}
         run: |
           set -euo pipefail
-          if [ "${{ steps.metadata.outputs.signing_mode }}" = "production" ]; then
+          if [ "${SIGNING_MODE}" = "production" ]; then
             SRC_APK="app/build/outputs/apk/release/app-release.apk"
           else
             SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
           fi
 
-          if [ ! -f "${SRC_APK}" ]; then
-            echo "::error::Built APK not found at ${SRC_APK}"
+          if [ ! -s "${SRC_APK}" ]; then
+            echo "::error::Built APK not found or empty at ${SRC_APK}"
             exit 1
           fi
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "${SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          AAPT2=$(find "${SDK_ROOT}/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+
           if [ -z "${APKSIGNER}" ]; then
             echo "::error::apksigner tool not found under ${SDK_ROOT}/build-tools"
             exit 1
           fi
 
+          echo "Verifying APK signature..."
           "${APKSIGNER}" verify --verbose --print-certs "${SRC_APK}"
+
+          if [ -n "${AAPT2}" ]; then
+            echo "Verifying APK manifest metadata..."
+            BADGING=$("${AAPT2}" dump badging "${SRC_APK}")
+            echo "${BADGING}" | head -n 5
+            echo "${BADGING}" | grep -Fq "name='${EXPECTED_APP_ID}'" || {
+              echo "::error::APK package name does not match expected applicationId '${EXPECTED_APP_ID}'"
+              exit 1
+            }
+            echo "${BADGING}" | grep -Fq "versionCode='${EXPECTED_VERSION_CODE}'" || {
+              echo "::error::APK versionCode does not match expected '${EXPECTED_VERSION_CODE}'"
+              exit 1
+            }
+            echo "${BADGING}" | grep -Fq "versionName='${EXPECTED_VERSION_NAME}'" || {
+              echo "::error::APK versionName does not match expected '${EXPECTED_VERSION_NAME}'"
+              exit 1
+            }
+
+            echo "Verifying Firebase resources are compiled into APK..."
+            RESOURCES=$("${AAPT2}" dump resources "${SRC_APK}")
+            echo "${RESOURCES}" | grep -Fq "string/google_app_id" || {
+              echo "::error::Firebase resource string/google_app_id missing from built APK"
+              exit 1
+            }
+            echo "${RESOURCES}" | grep -Fq "string/default_web_client_id" || {
+              echo "::error::Firebase resource string/default_web_client_id missing from built APK"
+              exit 1
+            }
+            echo "Confirmed package=${EXPECTED_APP_ID}, versionName=${EXPECTED_VERSION_NAME}, versionCode=${EXPECTED_VERSION_CODE}, and Firebase resources in APK."
+          fi
 
           cp "${SRC_APK}" STOCKORA-release.apk
           SHA256=$(sha256sum STOCKORA-release.apk | awk '{print $1}')
@@ -229,7 +332,7 @@ jobs:
       - name: Upload STOCKORA APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: STOCKORA-release-apk
+          name: STOCKORA-v${{ steps.metadata.outputs.version_name }}-b${{ steps.metadata.outputs.build_number }}-apk
           path: |
             STOCKORA-release.apk
             STOCKORA-release.apk.sha256
@@ -259,6 +362,7 @@ jobs:
             echo "- **Build Number:** #${BUILD_NUM}"
             echo "- **Signing Mode:** ${SIGNING_MODE}"
             echo "- **Application ID:** \`${APP_ID}\`"
+            echo "- **Firebase Config:** Validated & bundled"
             echo "- **Commit:** \`${GITHUB_SHA}\`"
             echo "- **APK SHA-256:** \`${SHA256}\`"
             echo ""
@@ -298,7 +402,12 @@ jobs:
           echo "Published GitHub Release ${TAG}."
           echo "Direct APK Download URL: ${DOWNLOAD_URL}"
 
-      - name: Clean up temporary files
+      - name: Clean up temporary secrets and files
         if: always()
+        env:
+          DECODED_GOOGLE_SERVICES: ${{ steps.firebase.outputs.decoded_from_secret }}
         run: |
           rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks" "${GITHUB_WORKSPACE}/release-notes.md"
+          if [ "${DECODED_GOOGLE_SERVICES}" = "true" ]; then
+            rm -f "${GITHUB_WORKSPACE}/app/google-services.json"
+          fi

@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve Firestore POJO/data models for serialization in release builds
+-keepclassmembers class com.example.data.** {
+    public *;
+}
+-keep class com.example.data.** { *; }
