@@ -5,6 +5,10 @@ on:
     branches:
       - main
       - master
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
     inputs:
       release_notes:
@@ -24,6 +28,7 @@ jobs:
   build-test-sign-release:
     name: Build, Test, Sign & Release STOCKORA APK
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
       - name: Checkout STOCKORA repository
@@ -111,44 +116,57 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           EXPECTED_APP_ID: ${{ steps.metadata.outputs.app_id }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          DECODED_FROM_SECRET="false"
-
-          if [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]; then
-            FIRST_CHAR=$(printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '[:space:]' | cut -c1)
-            if [ "${FIRST_CHAR}" = "{" ]; then
-              printf '%s\n' "${GOOGLE_SERVICES_JSON_BASE64}" > app/google-services.json
-            else
-              if ! printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n ' | base64 -d > app/google-services.json 2>/dev/null; then
-                rm -f app/google-services.json
-                echo "::error::GitHub secret GOOGLE_SERVICES_JSON_BASE64 could not be decoded. Store either valid Base64-encoded app/google-services.json or raw JSON in Settings -> Secrets and variables -> Actions -> Repository secrets."
-                exit 1
-              fi
-            fi
-            chmod 600 app/google-services.json
-            DECODED_FROM_SECRET="true"
-            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 repository secret."
-          fi
-
-          echo "decoded_from_secret=${DECODED_FROM_SECRET}" >> "$GITHUB_OUTPUT"
-
-          if [ ! -s app/google-services.json ]; then
-            echo "::error::Missing Firebase configuration (app/google-services.json). Add repository secret GOOGLE_SERVICES_JSON_BASE64 in GitHub Settings -> Secrets and variables -> Actions -> Repository secrets, then re-run this workflow."
-            exit 1
-          fi
+          TARGET_FILE="${GITHUB_WORKSPACE}/app/google-services.json"
+          mkdir -p "${GITHUB_WORKSPACE}/app"
 
           python3 - <<'PY'
-          import json, os, sys
+          import base64, json, os, stat, sys
 
+          workspace = os.environ["GITHUB_WORKSPACE"]
+          target = os.path.join(workspace, "app", "google-services.json")
           expected_app_id = os.environ["EXPECTED_APP_ID"]
-          path = "app/google-services.json"
+          event_name = os.environ.get("EVENT_NAME", "")
+          raw_secret = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "")
+          secret_present = bool(raw_secret.strip())
+          decoded_from_secret = False
+
+          print(f"Firebase setup check: trigger={event_name}, secret_GOOGLE_SERVICES_JSON_BASE64_present={secret_present}")
+
+          if secret_present:
+              trimmed = raw_secret.strip()
+              if trimmed.startswith("{"):
+                  payload = trimmed.encode("utf-8")
+              else:
+                  compact = "".join(trimmed.split())
+                  padding = (-len(compact)) % 4
+                  try:
+                      payload = base64.b64decode(compact + ("=" * padding), validate=True)
+                  except Exception:
+                      print("::error::Repository secret GOOGLE_SERVICES_JSON_BASE64 is neither valid Base64 nor raw JSON. Update it under GitHub Settings -> Secrets and variables -> Actions -> Repository secrets.")
+                      sys.exit(1)
+              with open(target, "wb") as f:
+                  f.write(payload)
+              os.chmod(target, stat.S_IRUSR | stat.S_IWUSR)
+              decoded_from_secret = True
+              print("Restored $GITHUB_WORKSPACE/app/google-services.json from GOOGLE_SERVICES_JSON_BASE64.")
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as out:
+                  out.write(f"decoded_from_secret={'true' if decoded_from_secret else 'false'}\n")
+
+          if not os.path.isfile(target) or not os.access(target, os.R_OK) or os.path.getsize(target) == 0:
+              print("::error::Missing Firebase configuration ($GITHUB_WORKSPACE/app/google-services.json). Required repository secret GOOGLE_SERVICES_JSON_BASE64 was not provided to this workflow run. Add it under GitHub Settings -> Secrets and variables -> Actions -> Repository secrets (exact name: GOOGLE_SERVICES_JSON_BASE64), then re-run.")
+              sys.exit(1)
 
           try:
-              with open(path, "r", encoding="utf-8") as f:
+              with open(target, "r", encoding="utf-8") as f:
                   data = json.load(f)
           except Exception:
-              print("::error::app/google-services.json is not valid JSON. Verify the GOOGLE_SERVICES_JSON_BASE64 repository secret.")
+              print("::error::$GITHUB_WORKSPACE/app/google-services.json is not valid JSON. Verify the GOOGLE_SERVICES_JSON_BASE64 repository secret.")
               sys.exit(1)
 
           project_info = data.get("project_info") or {}
@@ -157,7 +175,7 @@ jobs:
           clients = data.get("client") or []
 
           if not project_id or not project_number:
-              print("::error::app/google-services.json is missing required project_info fields (project_id or project_number).")
+              print("::error::google-services.json is missing required project_info fields (project_id or project_number).")
               sys.exit(1)
 
           matched = None
@@ -171,9 +189,7 @@ jobs:
                   break
 
           if matched is None:
-              print(
-                  f"::error::Firebase package_name mismatch: expected '{expected_app_id}' (STOCKORA), found {available_pkgs}."
-              )
+              print(f"::error::Firebase package_name mismatch: expected '{expected_app_id}' (STOCKORA), found {available_pkgs}.")
               sys.exit(1)
 
           mobilesdk_app_id = (matched.get("client_info") or {}).get("mobilesdk_app_id", "")
@@ -183,7 +199,7 @@ jobs:
           has_web_client = any(c.get("client_type") == 3 and bool(c.get("client_id")) for c in oauth_clients)
 
           if not mobilesdk_app_id or not has_api_key:
-              print("::error::Matched STOCKORA Firebase client in app/google-services.json is missing mobilesdk_app_id or api_key.")
+              print("::error::Matched STOCKORA Firebase client is missing mobilesdk_app_id or api_key.")
               sys.exit(1)
 
           if not has_web_client:
@@ -191,9 +207,11 @@ jobs:
               sys.exit(1)
 
           print(
-              f"Validated STOCKORA Firebase configuration: package_name={expected_app_id}, api_key_present={has_api_key}, web_oauth_client_present={has_web_client}"
+              f"Validated STOCKORA Firebase configuration: file_readable=true, package_name={expected_app_id}, api_key_present={has_api_key}, web_oauth_client_present={has_web_client}"
           )
           PY
+
+          test -f "${TARGET_FILE}" && test -r "${TARGET_FILE}" && test -s "${TARGET_FILE}"
 
       - name: Restore and verify debug keystore
         id: debug_keystore
@@ -372,6 +390,7 @@ jobs:
           retention-days: 30
 
       - name: Publish versioned GitHub Release & update Latest download link
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CUSTOM_NOTES: ${{ github.event.inputs.release_notes }}
