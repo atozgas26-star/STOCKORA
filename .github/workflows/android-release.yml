@@ -49,7 +49,7 @@ jobs:
             SIGNING_MODE="production"
           else
             SIGNING_MODE="preview"
-            echo "::notice::Production signing secrets not configured yet. Building signed preview APK using existing debug keystore (Google Sign-In SHA-1 pre-registered)."
+            echo "::notice::Production signing secrets not configured yet. Building signed preview APK using the repository debug keystore (Google Sign-In SHA-1 pre-registered)."
           fi
 
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
@@ -65,21 +65,41 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          SDKMANAGER=$(command -v sdkmanager || find "${SDK_ROOT}/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${SDKMANAGER}" ]; then
+            echo "::error::sdkmanager not found under ${SDK_ROOT}"
+            exit 1
+          fi
+
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "build-tools;36.0.0" || true
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platforms;android-36.1" || "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platforms;android-36" || true
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.1.0" || true
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore debug keystore
+      - name: Restore and verify debug keystore
         run: |
           set -euo pipefail
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
           fi
+          if [ ! -f debug.keystore ]; then
+            echo "::error::debug.keystore not found and debug.keystore.base64 is missing."
+            exit 1
+          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
 
       - name: Decode and verify production release keystore
         if: steps.metadata.outputs.signing_mode == 'production'
@@ -91,13 +111,17 @@ jobs:
           KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
           printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > "${KEYSTORE_FILE}"
           chmod 600 "${KEYSTORE_FILE}"
-          keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${STORE_PASSWORD}" -alias upload > /dev/null
+          keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${STORE_PASSWORD}" -alias upload >/dev/null
 
-      - name: Run unit and Robolectric tests
+      - name: Run unit tests
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --stacktrace
+          ./gradlew :app:testDebugUnitTest \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            --stacktrace
 
       - name: Build Production Signed Release APK
         if: steps.metadata.outputs.signing_mode == 'production'
@@ -108,14 +132,22 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --stacktrace
+          ./gradlew :app:assembleRelease \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            --stacktrace
 
       - name: Build Preview Signed APK
         if: steps.metadata.outputs.signing_mode == 'preview'
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            --stacktrace
 
       - name: Verify APK signature and package STOCKORA-release.apk
         id: artifact
@@ -132,9 +164,10 @@ jobs:
             exit 1
           fi
 
-          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "${SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -z "${APKSIGNER}" ]; then
-            echo "::error::apksigner tool not found in Android SDK build-tools"
+            echo "::error::apksigner tool not found under ${SDK_ROOT}/build-tools"
             exit 1
           fi
 
@@ -145,6 +178,15 @@ jobs:
           printf '%s  STOCKORA-release.apk\n' "${SHA256}" > STOCKORA-release.apk.sha256
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
           ls -lh STOCKORA-release.apk
+
+      - name: Upload STOCKORA APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: STOCKORA-release-apk
+          path: |
+            STOCKORA-release.apk
+            STOCKORA-release.apk.sha256
+          retention-days: 30
 
       - name: Publish versioned GitHub Release & update Latest download link
         env:
@@ -160,6 +202,7 @@ jobs:
           SIGNING_MODE="${{ steps.metadata.outputs.signing_mode }}"
           SHA256="${{ steps.artifact.outputs.sha256 }}"
           DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/STOCKORA-release.apk"
+          RECENT_COMMITS=$(git log -n 10 --pretty=format:"- %s (\`%h\`)" || true)
 
           {
             echo "## STOCKORA Android Release ${TAG}"
@@ -179,6 +222,11 @@ jobs:
               echo "### Release Notes"
               echo "${CUSTOM_NOTES}"
             fi
+            if [ -n "${RECENT_COMMITS}" ]; then
+              echo ""
+              echo "### Recent Changes"
+              echo "${RECENT_COMMITS}"
+            fi
           } > release-notes.md
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
@@ -188,11 +236,14 @@ jobs:
               --notes-file release-notes.md \
               --latest
           else
-            gh release create "${TAG}" STOCKORA-release.apk STOCKORA-release.apk.sha256 \
+            if ! gh release create "${TAG}" STOCKORA-release.apk STOCKORA-release.apk.sha256 \
+              --target "${GITHUB_SHA}" \
               --title "STOCKORA ${TAG}" \
               --notes-file release-notes.md \
-              --generate-notes \
-              --latest
+              --latest; then
+              echo "::error::Failed to create GitHub Release. Go to Repository Settings -> Actions -> General -> Workflow permissions and enable 'Read and write permissions', then re-run this workflow."
+              exit 1
+            fi
           fi
 
           echo "Published GitHub Release ${TAG}."
