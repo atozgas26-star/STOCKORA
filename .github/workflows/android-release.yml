@@ -120,17 +120,21 @@ jobs:
             if [ "${FIRST_CHAR}" = "{" ]; then
               printf '%s\n' "${GOOGLE_SERVICES_JSON_BASE64}" > app/google-services.json
             else
-              printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n ' | base64 -d > app/google-services.json
+              if ! printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n ' | base64 -d > app/google-services.json 2>/dev/null; then
+                rm -f app/google-services.json
+                echo "::error::GitHub secret GOOGLE_SERVICES_JSON_BASE64 could not be decoded. Store either valid Base64-encoded app/google-services.json or raw JSON in Settings -> Secrets and variables -> Actions -> Repository secrets."
+                exit 1
+              fi
             fi
             chmod 600 app/google-services.json
             DECODED_FROM_SECRET="true"
-            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 repository secret."
           fi
 
           echo "decoded_from_secret=${DECODED_FROM_SECRET}" >> "$GITHUB_OUTPUT"
 
           if [ ! -s app/google-services.json ]; then
-            echo "::error::Missing Firebase configuration (app/google-services.json). Add repository secret GOOGLE_SERVICES_JSON_BASE64 in GitHub Settings -> Secrets and variables -> Actions, then re-run this workflow."
+            echo "::error::Missing Firebase configuration (app/google-services.json). Add repository secret GOOGLE_SERVICES_JSON_BASE64 in GitHub Settings -> Secrets and variables -> Actions -> Repository secrets, then re-run this workflow."
             exit 1
           fi
 
@@ -143,42 +147,51 @@ jobs:
           try:
               with open(path, "r", encoding="utf-8") as f:
                   data = json.load(f)
-          except Exception as exc:
-              print(f"::error::app/google-services.json is not valid JSON: {exc}")
+          except Exception:
+              print("::error::app/google-services.json is not valid JSON. Verify the GOOGLE_SERVICES_JSON_BASE64 repository secret.")
               sys.exit(1)
 
-          project_id = data.get("project_info", {}).get("project_id", "")
-          clients = data.get("client", [])
+          project_info = data.get("project_info") or {}
+          project_id = project_info.get("project_id", "")
+          project_number = project_info.get("project_number", "")
+          clients = data.get("client") or []
+
+          if not project_id or not project_number:
+              print("::error::app/google-services.json is missing required project_info fields (project_id or project_number).")
+              sys.exit(1)
+
           matched = None
           available_pkgs = []
-
           for client in clients:
-              pkg = client.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
+              pkg = (client.get("client_info") or {}).get("android_client_info", {}).get("package_name", "")
               if pkg:
                   available_pkgs.append(pkg)
               if pkg == expected_app_id:
                   matched = client
                   break
 
-          if not project_id:
-              print("::error::google-services.json is missing project_info.project_id")
-              sys.exit(1)
-
           if matched is None:
               print(
-                  f"::error::google-services.json does not contain a client matching applicationId '{expected_app_id}'. Found packages: {available_pkgs}"
+                  f"::error::Firebase package_name mismatch: expected '{expected_app_id}' (STOCKORA), found {available_pkgs}."
               )
               sys.exit(1)
 
-          oauth_clients = matched.get("oauth_client", [])
-          has_web_client = any(c.get("client_type") == 3 for c in oauth_clients)
+          mobilesdk_app_id = (matched.get("client_info") or {}).get("mobilesdk_app_id", "")
+          api_keys = matched.get("api_key") or []
+          has_api_key = any(bool(k.get("current_key")) for k in api_keys)
+          oauth_clients = matched.get("oauth_client") or []
+          has_web_client = any(c.get("client_type") == 3 and bool(c.get("client_id")) for c in oauth_clients)
+
+          if not mobilesdk_app_id or not has_api_key:
+              print("::error::Matched STOCKORA Firebase client in app/google-services.json is missing mobilesdk_app_id or api_key.")
+              sys.exit(1)
+
           if not has_web_client:
-              print(
-                  f"::warning::No Web OAuth client (client_type=3) found for '{expected_app_id}' in google-services.json; Google Sign-In may fail."
-              )
+              print("::error::Matched STOCKORA Firebase client is missing a Web OAuth client (client_type=3) required for Google Sign-In.")
+              sys.exit(1)
 
           print(
-              f"Validated google-services.json: project_id={project_id}, package_name={expected_app_id}, web_oauth_client={has_web_client}"
+              f"Validated STOCKORA Firebase configuration: package_name={expected_app_id}, api_key_present={has_api_key}, web_oauth_client_present={has_web_client}"
           )
           PY
 
