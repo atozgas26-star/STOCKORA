@@ -134,6 +134,18 @@ jobs:
           chmod 600 "${KEYSTORE_FILE}"
           keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${STORE_PASSWORD}" -alias upload >/dev/null
 
+      - name: Restore optional google-services.json from secret
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]; then
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+          elif [ ! -f app/google-services.json ]; then
+            echo "::notice::app/google-services.json is not present. Build will succeed, and you can add GOOGLE_SERVICES_JSON_BASE64 in GitHub Actions secrets to bundle Firebase Auth & Firestore config in CI APKs."
+          fi
+
       - name: Run unit tests
         run: |
           set -euo pipefail
