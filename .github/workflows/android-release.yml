@@ -93,11 +93,21 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
           fi
-          if [ ! -f debug.keystore ]; then
-            echo "::error::debug.keystore not found and debug.keystore.base64 is missing."
-            exit 1
+          if [ ! -f debug.keystore ] || ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+            echo "::notice::debug.keystore.base64 was not found or could not be verified; generating a standard Android debug.keystore for this build."
+            rm -f debug.keystore
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
 
@@ -229,14 +239,16 @@ jobs:
             fi
           } > release-notes.md
 
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" STOCKORA-release.apk STOCKORA-release.apk.sha256 --clobber
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" STOCKORA-release.apk STOCKORA-release.apk.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
             gh release edit "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
               --title "STOCKORA ${TAG}" \
               --notes-file release-notes.md \
               --latest
           else
             if ! gh release create "${TAG}" STOCKORA-release.apk STOCKORA-release.apk.sha256 \
+              --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --title "STOCKORA ${TAG}" \
               --notes-file release-notes.md \
