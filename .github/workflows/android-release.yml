@@ -145,8 +145,16 @@ jobs:
                   try:
                       payload = base64.b64decode(compact + ("=" * padding), validate=True)
                   except Exception:
-                      print("::error::Repository secret GOOGLE_SERVICES_JSON_BASE64 is neither valid Base64 nor raw JSON. Update it under GitHub Settings -> Secrets and variables -> Actions -> Repository secrets.")
+                      print("::error::Repository secret GOOGLE_SERVICES_JSON_BASE64 is neither valid Base64 nor raw JSON. Existing files were not overwritten.")
                       sys.exit(1)
+              try:
+                  decoded_json = json.loads(payload.decode("utf-8"))
+              except Exception:
+                  print("::error::Decoded GOOGLE_SERVICES_JSON_BASE64 is not valid JSON. Existing files were not overwritten.")
+                  sys.exit(1)
+              if not isinstance(decoded_json, dict) or not decoded_json.get("project_info") or not decoded_json.get("client"):
+                  print("::error::Decoded GOOGLE_SERVICES_JSON_BASE64 is missing required Firebase fields (project_info/client). Existing files were not overwritten.")
+                  sys.exit(1)
               with open(target, "wb") as f:
                   f.write(payload)
               os.chmod(target, stat.S_IRUSR | stat.S_IWUSR)
