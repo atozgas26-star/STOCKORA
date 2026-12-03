@@ -1,9 +1,10 @@
-name: STOCKORA Android Signed Release APK
+name: STOCKORA Android APK Build & Release
 
 on:
   push:
     branches:
       - main
+      - master
   workflow_dispatch:
     inputs:
       release_notes:
@@ -30,47 +31,35 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate required production signing secrets
+      - name: Detect signing mode and project metadata
+        id: metadata
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          MISSING=""
-          [ -z "${ANDROID_KEYSTORE_BASE64}" ] && MISSING="${MISSING} ANDROID_KEYSTORE_BASE64"
-          [ -z "${STORE_PASSWORD}" ] && MISSING="${MISSING} STORE_PASSWORD"
-          [ -z "${KEY_PASSWORD}" ] && MISSING="${MISSING} KEY_PASSWORD"
-          if [ -n "${MISSING}" ]; then
-            echo "::error::Missing required GitHub Actions repository secrets:${MISSING}"
-            echo "Configure these under Repository Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
-
-      - name: Inspect project Gradle, JDK, Application ID, and version metadata
-        id: metadata
-        run: |
-          set -euo pipefail
           APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
-          GRADLE_DIST=$(grep -E '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | sed 's/distributionUrl=//')
           BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
           RELEASE_TAG="v${VERSION_NAME}-build.${BUILD_NUMBER}"
 
-          echo "Detected Application ID: ${APP_ID}"
-          echo "Detected Version Name:   ${VERSION_NAME}"
-          echo "Detected Version Code:   ${VERSION_CODE}"
-          echo "Detected Gradle Wrapper: ${GRADLE_DIST}"
-          echo "Computed Release Tag:    ${RELEASE_TAG}"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${STORE_PASSWORD}" ] && [ -n "${KEY_PASSWORD}" ]; then
+            SIGNING_MODE="production"
+          else
+            SIGNING_MODE="preview"
+            echo "::notice::Production signing secrets not configured yet. Building signed preview APK using existing debug keystore (Google Sign-In SHA-1 pre-registered)."
+          fi
 
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "signing_mode=${SIGNING_MODE}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up JDK 21 (compatible with Gradle 9.x & Java 11 compileOptions)
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -82,10 +71,10 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
 
-      - name: Set up Gradle (auto-uses gradle/wrapper/gradle-wrapper.properties)
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore debug keystore for unit tests
+      - name: Restore debug keystore
         run: |
           set -euo pipefail
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
@@ -93,6 +82,7 @@ jobs:
           fi
 
       - name: Decode and verify production release keystore
+        if: steps.metadata.outputs.signing_mode == 'production'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -101,9 +91,7 @@ jobs:
           KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
           printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > "${KEYSTORE_FILE}"
           chmod 600 "${KEYSTORE_FILE}"
-          # Verify keystore integrity and confirm key alias 'upload' matches app/build.gradle.kts
           keytool -list -keystore "${KEYSTORE_FILE}" -storepass "${STORE_PASSWORD}" -alias upload > /dev/null
-          echo "Verified production keystore with key alias 'upload'."
 
       - name: Run unit and Robolectric tests
         run: |
@@ -111,7 +99,8 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build signed production Release APK
+      - name: Build Production Signed Release APK
+        if: steps.metadata.outputs.signing_mode == 'production'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -121,13 +110,25 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Verify APK signature and package release asset
+      - name: Build Preview Signed APK
+        if: steps.metadata.outputs.signing_mode == 'preview'
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Verify APK signature and package STOCKORA-release.apk
         id: artifact
         run: |
           set -euo pipefail
-          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ "${{ steps.metadata.outputs.signing_mode }}" = "production" ]; then
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+
           if [ ! -f "${SRC_APK}" ]; then
-            echo "::error::Expected signed release APK not found at ${SRC_APK}"
+            echo "::error::Built APK not found at ${SRC_APK}"
             exit 1
           fi
 
@@ -156,6 +157,7 @@ jobs:
           VERSION_CODE="${{ steps.metadata.outputs.version_code }}"
           BUILD_NUM="${{ steps.metadata.outputs.build_number }}"
           APP_ID="${{ steps.metadata.outputs.app_id }}"
+          SIGNING_MODE="${{ steps.metadata.outputs.signing_mode }}"
           SHA256="${{ steps.artifact.outputs.sha256 }}"
           DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/STOCKORA-release.apk"
 
@@ -165,11 +167,12 @@ jobs:
             echo "- **Version Name:** ${VERSION_NAME}"
             echo "- **Version Code:** ${VERSION_CODE}"
             echo "- **Build Number:** #${BUILD_NUM}"
+            echo "- **Signing Mode:** ${SIGNING_MODE}"
             echo "- **Application ID:** \`${APP_ID}\`"
             echo "- **Commit:** \`${GITHUB_SHA}\`"
             echo "- **APK SHA-256:** \`${SHA256}\`"
             echo ""
-            echo "### Direct Latest APK Download"
+            echo "### Direct APK Download Link"
             echo "${DOWNLOAD_URL}"
             if [ -n "${CUSTOM_NOTES}" ]; then
               echo ""
@@ -193,9 +196,9 @@ jobs:
           fi
 
           echo "Published GitHub Release ${TAG}."
-          echo "Stable Direct Download URL: ${DOWNLOAD_URL}"
+          echo "Direct APK Download URL: ${DOWNLOAD_URL}"
 
-      - name: Clean up temporary keystore files
+      - name: Clean up temporary files
         if: always()
         run: |
           rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks" "${GITHUB_WORKSPACE}/release-notes.md"
