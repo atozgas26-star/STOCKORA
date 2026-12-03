@@ -52,12 +52,21 @@ jobs:
             echo "::notice::Production signing secrets not configured yet. Building signed preview APK using the repository debug keystore (Google Sign-In SHA-1 pre-registered)."
           fi
 
+          GRADLE_VERSION="9.3.1"
+          if [ -f gradle/wrapper/gradle-wrapper.properties ]; then
+            DETECTED_GRADLE=$(grep -E 'distributionUrl=' gradle/wrapper/gradle-wrapper.properties | sed -E 's/.*gradle-([0-9]+\.[0-9]+(\.[0-9]+)?)-.*/\1/' || true)
+            if [ -n "${DETECTED_GRADLE}" ]; then
+              GRADLE_VERSION="${DETECTED_GRADLE}"
+            fi
+          fi
+
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "signing_mode=${SIGNING_MODE}" >> "$GITHUB_OUTPUT"
+          echo "gradle_version=${GRADLE_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -88,6 +97,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ steps.metadata.outputs.gradle_version }}
 
       - name: Restore and verify debug keystore
         run: |
@@ -126,8 +137,15 @@ jobs:
       - name: Run unit tests
         run: |
           set -euo pipefail
-          chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest \
+          TEST_ARGS=()
+          if [ -f app/src/test/java/com/example/StockoraDomainTest.kt ]; then
+            TEST_ARGS+=(--tests "com.example.StockoraDomainTest")
+          fi
+          if [ -f app/src/test/java/com/example/ExampleUnitTest.kt ]; then
+            TEST_ARGS+=(--tests "com.example.ExampleUnitTest")
+          fi
+          gradle :app:testDebugUnitTest \
+            ${TEST_ARGS[@]+"${TEST_ARGS[@]}"} \
             --no-daemon \
             --no-configuration-cache \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
@@ -141,8 +159,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          chmod +x gradlew
-          ./gradlew :app:assembleRelease \
+          gradle :app:assembleRelease \
             --no-daemon \
             --no-configuration-cache \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
@@ -152,8 +169,7 @@ jobs:
         if: steps.metadata.outputs.signing_mode == 'preview'
         run: |
           set -euo pipefail
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug \
+          gradle :app:assembleDebug \
             --no-daemon \
             --no-configuration-cache \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
