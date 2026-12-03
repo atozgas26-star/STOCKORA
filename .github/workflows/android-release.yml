@@ -55,6 +55,11 @@ jobs:
             exit 1
           fi
 
+          if [ "${APP_ID}" != "com.aistudio.stockora.vqmtxr" ]; then
+            echo "::error::Unexpected STOCKORA applicationId '${APP_ID}'. Expected 'com.aistudio.stockora.vqmtxr'."
+            exit 1
+          fi
+
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${STORE_PASSWORD}" ] && [ -n "${KEY_PASSWORD}" ]; then
             SIGNING_MODE="production"
           else
@@ -78,6 +83,217 @@ jobs:
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "signing_mode=${SIGNING_MODE}" >> "$GITHUB_OUTPUT"
           echo "gradle_version=${GRADLE_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore and validate Firebase google-services.json
+        id: firebase
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          EXPECTED_APP_ID: ${{ steps.metadata.outputs.app_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TARGET_FILE="${GITHUB_WORKSPACE}/app/google-services.json"
+          mkdir -p "${GITHUB_WORKSPACE}/app"
+
+          python3 - <<'PY'
+          import base64, binascii, json, os, stat, sys
+
+          workspace = os.environ["GITHUB_WORKSPACE"]
+          target = os.path.join(workspace, "app", "google-services.json")
+          tmp_target = os.path.join(workspace, "app", ".google-services.json.tmp")
+          expected_app_id = os.environ["EXPECTED_APP_ID"]
+          event_name = os.environ.get("EVENT_NAME", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME_VAL", "")
+          raw_secret = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "")
+          secret_present = bool(raw_secret.strip())
+          decoded_from_secret = False
+
+          def detect_google_sign_in(root_dir):
+              markers = (
+                  "GetSignInWithGoogleOption",
+                  "GetGoogleIdOption",
+                  "GoogleAuthProvider",
+                  "default_web_client_id",
+              )
+              src_dir = os.path.join(root_dir, "app", "src", "main")
+              if not os.path.isdir(src_dir):
+                  return False
+              for base, _, files in os.walk(src_dir):
+                  for name in files:
+                      if not name.endswith((".kt", ".java")):
+                          continue
+                      try:
+                          with open(os.path.join(base, name), "r", encoding="utf-8", errors="ignore") as src:
+                              content = src.read()
+                          if any(m in content for m in markers):
+                              return True
+                      except OSError:
+                          continue
+              return False
+
+          uses_google_sign_in = detect_google_sign_in(workspace)
+          print(
+              f"Firebase setup check: trigger={event_name}, ref={ref_name}, "
+              f"secret_GOOGLE_SERVICES_JSON_BASE64_present={secret_present}, "
+              f"app_uses_google_sign_in={uses_google_sign_in}"
+          )
+
+          def fail(msg):
+              print(f"::error::{msg}")
+              if os.path.exists(tmp_target):
+                  try:
+                      os.remove(tmp_target)
+                  except OSError:
+                      pass
+              sys.exit(1)
+
+          if secret_present:
+              trimmed = raw_secret.strip().lstrip("\ufeff")
+              if len(trimmed) >= 2 and trimmed[0] == trimmed[-1] and trimmed[0] in ("'", '"'):
+                  trimmed = trimmed[1:-1].strip()
+
+              if trimmed.startswith("{"):
+                  payload = trimmed.encode("utf-8")
+              else:
+                  compact = "".join(trimmed.split())
+                  padding = (-len(compact)) % 4
+                  padded = compact + ("=" * padding)
+                  payload = None
+                  for decoder in (
+                      lambda s: base64.b64decode(s, validate=True),
+                      lambda s: base64.urlsafe_b64decode(s.encode("ascii")),
+                  ):
+                      try:
+                          candidate = decoder(padded)
+                          candidate.decode("utf-8-sig")
+                          payload = candidate
+                          break
+                      except (binascii.Error, ValueError, UnicodeDecodeError):
+                          continue
+                  if payload is None:
+                      fail(
+                          "Repository secret GOOGLE_SERVICES_JSON_BASE64 is not valid Base64 (or valid UTF-8 JSON). "
+                          "Re-encode app/google-services.json with 'base64 -w 0 app/google-services.json' (Linux) or "
+                          "'base64 -i app/google-services.json | tr -d \"\\n\"' (macOS) and update Repository secret GOOGLE_SERVICES_JSON_BASE64. "
+                          "Existing files were not overwritten."
+                      )
+
+              try:
+                  decoded_text = payload.decode("utf-8-sig")
+                  decoded_json = json.loads(decoded_text)
+              except Exception:
+                  fail(
+                      "Decoded GOOGLE_SERVICES_JSON_BASE64 is not valid JSON. "
+                      "Verify you encoded the exact Firebase app/google-services.json file without truncation or extra quotes. "
+                      "Existing files were not overwritten."
+                  )
+
+              if not isinstance(decoded_json, dict) or not decoded_json.get("project_info") or not decoded_json.get("client"):
+                  fail(
+                      "Decoded GOOGLE_SERVICES_JSON_BASE64 is missing required Firebase top-level fields (project_info and client). "
+                      "Existing files were not overwritten."
+                  )
+
+              with open(tmp_target, "wb") as f:
+                  f.write(decoded_text.encode("utf-8"))
+              os.chmod(tmp_target, stat.S_IRUSR | stat.S_IWUSR)
+              os.replace(tmp_target, target)
+              decoded_from_secret = True
+              print("Restored app/google-services.json from repository secret GOOGLE_SERVICES_JSON_BASE64.")
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as out:
+                  out.write(f"decoded_from_secret={'true' if decoded_from_secret else 'false'}\n")
+                  out.write(f"uses_google_sign_in={'true' if uses_google_sign_in else 'false'}\n")
+
+          if not os.path.isfile(target) or not os.access(target, os.R_OK) or os.path.getsize(target) == 0:
+              fail(
+                  "Repository secret GOOGLE_SERVICES_JSON_BASE64 is empty or unavailable for this workflow run, and app/google-services.json is not present. "
+                  "Action required by repository owner: open GitHub -> Settings -> Secrets and variables -> Actions -> Repository secrets "
+                  "(NOT Environment secrets and NOT Variables) and add a non-empty secret named exactly GOOGLE_SERVICES_JSON_BASE64 "
+                  "containing single-line Base64 of app/google-services.json (generated via 'base64 -w 0 app/google-services.json' on Linux or "
+                  "'base64 -i app/google-services.json | tr -d \"\\n\"' on macOS), then re-run this workflow."
+              )
+
+          try:
+              with open(target, "r", encoding="utf-8-sig") as f:
+                  data = json.load(f)
+          except Exception:
+              fail("app/google-services.json is not valid JSON. Verify repository secret GOOGLE_SERVICES_JSON_BASE64.")
+
+          project_info = data.get("project_info") or {}
+          project_id = str(project_info.get("project_id") or "").strip()
+          project_number = str(project_info.get("project_number") or "").strip()
+          clients = data.get("client") or []
+
+          if not project_id or not project_number:
+              fail("app/google-services.json is missing required project_info fields (project_id or project_number).")
+
+          matched = None
+          available_pkgs = []
+          for client in clients:
+              pkg = ((client.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
+              if pkg:
+                  available_pkgs.append(pkg)
+              if pkg == expected_app_id:
+                  matched = client
+                  break
+
+          if matched is None:
+              fail(
+                  f"Firebase package_name mismatch: expected '{expected_app_id}' (STOCKORA), "
+                  f"found {available_pkgs}. Download google-services.json for '{expected_app_id}' from Firebase Console."
+              )
+
+          mobilesdk_app_id = str((matched.get("client_info") or {}).get("mobilesdk_app_id") or "").strip()
+          api_keys = matched.get("api_key") or []
+          has_api_key = any(bool(str(k.get("current_key") or "").strip()) for k in api_keys if isinstance(k, dict))
+
+          oauth_clients = list(matched.get("oauth_client") or [])
+          other_platform_clients = list(
+              (((matched.get("services") or {}).get("appinvite_service") or {}).get("other_platform_oauth_client")) or []
+          )
+          all_oauth_clients = [c for c in (oauth_clients + other_platform_clients) if isinstance(c, dict)]
+          has_web_client = any(
+              c.get("client_type") == 3 and bool(str(c.get("client_id") or "").strip())
+              for c in all_oauth_clients
+          )
+          has_android_oauth_client = any(
+              c.get("client_type") == 1 and bool(str(c.get("client_id") or "").strip())
+              for c in oauth_clients
+              if isinstance(c, dict)
+          )
+
+          if not mobilesdk_app_id or not has_api_key:
+              fail("Matched STOCKORA Firebase Android client is missing mobilesdk_app_id or api_key.")
+
+          if uses_google_sign_in:
+              if not has_web_client:
+                  fail(
+                      "STOCKORA uses Google Sign-In (Credential Manager + default_web_client_id), "
+                      "but the matched Firebase client is missing a Web OAuth client (client_type=3). "
+                      "Enable Google Sign-In in Firebase Authentication, re-download google-services.json, "
+                      "and update GOOGLE_SERVICES_JSON_BASE64."
+                  )
+              if not has_android_oauth_client:
+                  print(
+                      "::warning::No Android OAuth client (client_type=1) found in google-services.json for "
+                      f"'{expected_app_id}'. Register the APK signing SHA-1/SHA-256 fingerprints in Firebase Project Settings "
+                      "if Google Sign-In fails on device."
+                  )
+
+          print(
+              "Validated STOCKORA Firebase configuration: "
+              f"file_readable=true, package_name={expected_app_id}, "
+              f"project_info_valid=true, mobilesdk_app_id_present=true, "
+              f"api_key_present={has_api_key}, uses_google_sign_in={uses_google_sign_in}, "
+              f"web_oauth_client_present={has_web_client}, android_oauth_client_present={has_android_oauth_client}"
+          )
+          PY
+
+          test -f "${TARGET_FILE}" && test -r "${TARGET_FILE}" && test -s "${TARGET_FILE}"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -110,116 +326,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ steps.metadata.outputs.gradle_version }}
-
-      - name: Restore and validate Firebase google-services.json
-        id: firebase
-        env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-          EXPECTED_APP_ID: ${{ steps.metadata.outputs.app_id }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          TARGET_FILE="${GITHUB_WORKSPACE}/app/google-services.json"
-          mkdir -p "${GITHUB_WORKSPACE}/app"
-
-          python3 - <<'PY'
-          import base64, json, os, stat, sys
-
-          workspace = os.environ["GITHUB_WORKSPACE"]
-          target = os.path.join(workspace, "app", "google-services.json")
-          expected_app_id = os.environ["EXPECTED_APP_ID"]
-          event_name = os.environ.get("EVENT_NAME", "")
-          raw_secret = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "")
-          secret_present = bool(raw_secret.strip())
-          decoded_from_secret = False
-
-          print(f"Firebase setup check: trigger={event_name}, secret_GOOGLE_SERVICES_JSON_BASE64_present={secret_present}")
-
-          if secret_present:
-              trimmed = raw_secret.strip()
-              if trimmed.startswith("{"):
-                  payload = trimmed.encode("utf-8")
-              else:
-                  compact = "".join(trimmed.split())
-                  padding = (-len(compact)) % 4
-                  try:
-                      payload = base64.b64decode(compact + ("=" * padding), validate=True)
-                  except Exception:
-                      print("::error::Repository secret GOOGLE_SERVICES_JSON_BASE64 is neither valid Base64 nor raw JSON. Existing files were not overwritten.")
-                      sys.exit(1)
-              try:
-                  decoded_json = json.loads(payload.decode("utf-8"))
-              except Exception:
-                  print("::error::Decoded GOOGLE_SERVICES_JSON_BASE64 is not valid JSON. Existing files were not overwritten.")
-                  sys.exit(1)
-              if not isinstance(decoded_json, dict) or not decoded_json.get("project_info") or not decoded_json.get("client"):
-                  print("::error::Decoded GOOGLE_SERVICES_JSON_BASE64 is missing required Firebase fields (project_info/client). Existing files were not overwritten.")
-                  sys.exit(1)
-              with open(target, "wb") as f:
-                  f.write(payload)
-              os.chmod(target, stat.S_IRUSR | stat.S_IWUSR)
-              decoded_from_secret = True
-              print("Restored $GITHUB_WORKSPACE/app/google-services.json from GOOGLE_SERVICES_JSON_BASE64.")
-
-          github_output = os.environ.get("GITHUB_OUTPUT")
-          if github_output:
-              with open(github_output, "a", encoding="utf-8") as out:
-                  out.write(f"decoded_from_secret={'true' if decoded_from_secret else 'false'}\n")
-
-          if not os.path.isfile(target) or not os.access(target, os.R_OK) or os.path.getsize(target) == 0:
-              print("::error::Missing Firebase configuration ($GITHUB_WORKSPACE/app/google-services.json). Required repository secret GOOGLE_SERVICES_JSON_BASE64 was not provided to this workflow run. Add it under GitHub Settings -> Secrets and variables -> Actions -> Repository secrets (exact name: GOOGLE_SERVICES_JSON_BASE64), then re-run.")
-              sys.exit(1)
-
-          try:
-              with open(target, "r", encoding="utf-8") as f:
-                  data = json.load(f)
-          except Exception:
-              print("::error::$GITHUB_WORKSPACE/app/google-services.json is not valid JSON. Verify the GOOGLE_SERVICES_JSON_BASE64 repository secret.")
-              sys.exit(1)
-
-          project_info = data.get("project_info") or {}
-          project_id = project_info.get("project_id", "")
-          project_number = project_info.get("project_number", "")
-          clients = data.get("client") or []
-
-          if not project_id or not project_number:
-              print("::error::google-services.json is missing required project_info fields (project_id or project_number).")
-              sys.exit(1)
-
-          matched = None
-          available_pkgs = []
-          for client in clients:
-              pkg = (client.get("client_info") or {}).get("android_client_info", {}).get("package_name", "")
-              if pkg:
-                  available_pkgs.append(pkg)
-              if pkg == expected_app_id:
-                  matched = client
-                  break
-
-          if matched is None:
-              print(f"::error::Firebase package_name mismatch: expected '{expected_app_id}' (STOCKORA), found {available_pkgs}.")
-              sys.exit(1)
-
-          mobilesdk_app_id = (matched.get("client_info") or {}).get("mobilesdk_app_id", "")
-          api_keys = matched.get("api_key") or []
-          has_api_key = any(bool(k.get("current_key")) for k in api_keys)
-          oauth_clients = matched.get("oauth_client") or []
-          has_web_client = any(c.get("client_type") == 3 and bool(c.get("client_id")) for c in oauth_clients)
-
-          if not mobilesdk_app_id or not has_api_key:
-              print("::error::Matched STOCKORA Firebase client is missing mobilesdk_app_id or api_key.")
-              sys.exit(1)
-
-          if not has_web_client:
-              print("::error::Matched STOCKORA Firebase client is missing a Web OAuth client (client_type=3) required for Google Sign-In.")
-              sys.exit(1)
-
-          print(
-              f"Validated STOCKORA Firebase configuration: file_readable=true, package_name={expected_app_id}, api_key_present={has_api_key}, web_oauth_client_present={has_web_client}"
-          )
-          PY
-
-          test -f "${TARGET_FILE}" && test -r "${TARGET_FILE}" && test -s "${TARGET_FILE}"
 
       - name: Restore and verify debug keystore
         id: debug_keystore
@@ -291,6 +397,10 @@ jobs:
       - name: Clean project and run all unit tests
         run: |
           set -euo pipefail
+          test -s "${GITHUB_WORKSPACE}/app/google-services.json" || {
+            echo "::error::app/google-services.json is missing before Gradle test execution."
+            exit 1
+          }
           gradle clean :app:testDebugUnitTest \
             --no-daemon \
             --no-configuration-cache \
@@ -301,6 +411,16 @@ jobs:
         run: |
           set -euo pipefail
           gradle :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            --stacktrace
+
+      - name: Validate Release Firebase resources & compilation (preview mode)
+        if: steps.metadata.outputs.signing_mode != 'production'
+        run: |
+          set -euo pipefail
+          gradle :app:processReleaseGoogleServices :app:compileReleaseKotlin \
             --no-daemon \
             --no-configuration-cache \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
@@ -327,6 +447,7 @@ jobs:
           EXPECTED_VERSION_NAME: ${{ steps.metadata.outputs.version_name }}
           EXPECTED_VERSION_CODE: ${{ steps.metadata.outputs.version_code }}
           SIGNING_MODE: ${{ steps.metadata.outputs.signing_mode }}
+          USES_GOOGLE_SIGN_IN: ${{ steps.firebase.outputs.uses_google_sign_in }}
         run: |
           set -euo pipefail
           if [ "${SIGNING_MODE}" = "production" ]; then
@@ -375,10 +496,20 @@ jobs:
               echo "::error::Firebase resource string/google_app_id missing from built APK"
               exit 1
             }
-            echo "${RESOURCES}" | grep -Fq "string/default_web_client_id" || {
-              echo "::error::Firebase resource string/default_web_client_id missing from built APK"
+            echo "${RESOURCES}" | grep -Fq "string/google_api_key" || {
+              echo "::error::Firebase resource string/google_api_key missing from built APK"
               exit 1
             }
+            echo "${RESOURCES}" | grep -Fq "string/project_id" || {
+              echo "::error::Firebase resource string/project_id missing from built APK"
+              exit 1
+            }
+            if [ "${USES_GOOGLE_SIGN_IN}" = "true" ]; then
+              echo "${RESOURCES}" | grep -Fq "string/default_web_client_id" || {
+                echo "::error::Firebase resource string/default_web_client_id missing from built APK (required by Google Sign-In)"
+                exit 1
+              }
+            fi
             echo "Confirmed package=${EXPECTED_APP_ID}, versionName=${EXPECTED_VERSION_NAME}, versionCode=${EXPECTED_VERSION_CODE}, and Firebase resources in APK."
           fi
 
