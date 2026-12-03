@@ -1,0 +1,345 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, localization, theme, and active company workspace preference.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "User email address." },
+        "languageCode": { "type": "string", "enum": ["en", "ar", "ml", "ta", "hi", "ps"] },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"] },
+        "activeCompanyId": { "type": "string", "description": "Currently selected company tenant ID." },
+        "dashboardWidgets": { "type": "array", "description": "User personal ordered dashboard widget keys." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "displayName", "languageCode", "themeMode", "createdAt", "updatedAt"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Independent multi-tenant company workspace with branding, business configuration, feature toggles, and subscription plan.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "adminUids": { "type": "array" },
+        "name": { "type": "string" },
+        "businessType": {
+          "type": "string",
+          "enum": ["LPG_GAS", "WHOLESALE", "RETAIL", "SUPERMARKET", "WAREHOUSE", "DISTRIBUTION", "MANUFACTURING", "HARDWARE", "AUTO_PARTS", "MEDICAL_SUPPLY", "GENERAL"]
+        },
+        "industry": { "type": "string" },
+        "country": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "currencySymbol": { "type": "string" },
+        "timeZone": { "type": "string" },
+        "dateFormat": { "type": "string" },
+        "languageDefault": { "type": "string", "enum": ["en", "ar", "ml", "ta", "hi", "ps"] },
+        "taxName": { "type": "string" },
+        "taxRatePercent": { "type": "number" },
+        "taxInclusive": { "type": "boolean" },
+        "invoicePrefix": { "type": "string" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "website": { "type": "string" },
+        "registrationNumber": { "type": "string" },
+        "logoUri": { "type": "string" },
+        "primaryColorHex": { "type": "string" },
+        "secondaryColorHex": { "type": "string" },
+        "accentColorHex": { "type": "string" },
+        "darkThemeDefault": { "type": "boolean" },
+        "enableQrTracking": { "type": "boolean" },
+        "enableExchangeEngine": { "type": "boolean" },
+        "enableFinancialModule": { "type": "boolean" },
+        "planTier": { "type": "string", "enum": ["FREE", "PRO", "BUSINESS", "ENTERPRISE"] },
+        "subscriptionStatus": { "type": "string", "enum": ["TRIAL", "ACTIVE", "GRACE", "SUSPENDED"] },
+        "maxUsers": { "type": "integer" },
+        "maxProducts": { "type": "integer" },
+        "maxWarehouses": { "type": "integer" },
+        "dashboardWidgets": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "adminUids", "name", "businessType", "country", "currencyCode", "currencySymbol", "languageDefault", "planTier", "subscriptionStatus", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Tenant product category and subcategory hierarchy.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "parentCategoryId": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "description": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "name", "sortOrder", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Flexible multi-model inventory item with pricing, stock rules, QR/barcode, and custom field values.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "sku": { "type": "string" },
+        "barcode": { "type": "string" },
+        "qrCode": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "stockModel": { "type": "string", "enum": ["QUANTITY", "UNIT", "WEIGHT", "VOLUME", "SERIAL", "BATCH", "EXCHANGE"] },
+        "unit": { "type": "string" },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "taxRatePercent": { "type": "number" },
+        "currentStock": { "type": "number" },
+        "emptyStock": { "type": "number" },
+        "minStockLevel": { "type": "number" },
+        "maxStockLevel": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "batchNumber": { "type": "string" },
+        "serialNumber": { "type": "string" },
+        "expiryDateIso": { "type": "string" },
+        "customFieldValues": { "type": "object" },
+        "archived": { "type": "boolean" },
+        "imageUri": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "name", "sku", "stockModel", "unit", "purchasePrice", "sellingPrice", "currentStock", "minStockLevel", "archived", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Company warehouse, branch, retail store, or vehicle inventory location.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "code": { "type": "string" },
+        "locationType": { "type": "string", "enum": ["WAREHOUSE", "BRANCH", "VEHICLE", "STORE"] },
+        "address": { "type": "string" },
+        "racksInfo": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "name", "code", "locationType", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Party": {
+      "title": "Party",
+      "description": "Customer or supplier ledger record with outstanding balance and exchange tracking.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "partyType": { "type": "string", "enum": ["CUSTOMER", "SUPPLIER"] },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "taxId": { "type": "string" },
+        "balance": { "type": "number" },
+        "pendingEmptyReturns": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "partyType", "name", "balance", "pendingEmptyReturns", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BusinessTransaction": {
+      "title": "BusinessTransaction",
+      "description": "Auditable sales, purchase, adjustment, exchange, return, or payment transaction.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "txNumber": { "type": "string" },
+        "txType": { "type": "string", "enum": ["SALE", "PURCHASE", "ADJUSTMENT", "RETURN_IN", "RETURN_OUT", "DAMAGE", "LOSS", "EXCHANGE", "PAYMENT_IN", "PAYMENT_OUT", "EXPENSE"] },
+        "paymentMode": { "type": "string", "enum": ["CASH", "CREDIT", "PARTIAL", "BANK", "NONE"] },
+        "status": { "type": "string", "enum": ["COMPLETED", "PENDING_APPROVAL", "CANCELLED"] },
+        "partyId": { "type": "string" },
+        "partyName": { "type": "string" },
+        "warehouseId": { "type": "string" },
+        "warehouseName": { "type": "string" },
+        "itemsSummary": { "type": "string" },
+        "lineItemsCount": { "type": "integer" },
+        "totalQuantity": { "type": "number" },
+        "returnedEmptyQty": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "deliveryCharge": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "currencyCode": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "txNumber", "txType", "paymentMode", "status", "itemsSummary", "lineItemsCount", "totalQuantity", "totalAmount", "paidAmount", "balanceDue", "currencyCode", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StockTransfer": {
+      "title": "StockTransfer",
+      "description": "Transaction-safe stock transfer across warehouses, branches, stores, and vehicles.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "transferNumber": { "type": "string" },
+        "fromWarehouseId": { "type": "string" },
+        "fromWarehouseName": { "type": "string" },
+        "toWarehouseId": { "type": "string" },
+        "toWarehouseName": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "sentQuantity": { "type": "number" },
+        "receivedQuantity": { "type": "number" },
+        "differenceQuantity": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "IN_TRANSIT", "PARTIAL_RECEIVED", "RECEIVED", "CANCELLED"] },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "approvedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "transferNumber", "fromWarehouseId", "fromWarehouseName", "toWarehouseId", "toWarehouseName", "productId", "productName", "sentQuantity", "receivedQuantity", "differenceQuantity", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Company RBAC user role and granular module permission record.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "memberUid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "ADMIN", "MANAGER", "STAFF", "CUSTOM"] },
+        "customRoleName": { "type": "string" },
+        "permissions": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "displayName", "email", "role", "permissions", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CustomFieldDef": {
+      "title": "CustomFieldDef",
+      "description": "Company-defined custom metadata field schema for products, parties, or transactions.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "entityType": { "type": "string", "enum": ["PRODUCT", "CUSTOMER", "SUPPLIER", "TRANSACTION"] },
+        "label": { "type": "string" },
+        "fieldType": { "type": "string", "enum": ["TEXT", "NUMBER", "DATE", "DROPDOWN", "MULTI_SELECT", "CHECKBOX"] },
+        "options": { "type": "array" },
+        "required": { "type": "boolean" },
+        "visible": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "entityType", "label", "fieldType", "options", "required", "visible", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only tenant security and business activity audit trail.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "action": { "type": "string" },
+        "module": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "actorUid", "actorName", "action", "module", "summary", "createdAt"]
+    },
+    "AlertNotification": {
+      "title": "AlertNotification",
+      "description": "Tenant-scoped stock, approval, transfer, payment, or security alert.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "alertType": { "type": "string", "enum": ["LOW_STOCK", "OUT_OF_STOCK", "APPROVAL", "TRANSFER", "PAYMENT", "SUBSCRIPTION", "SECURITY", "SYSTEM"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "memberUids", "alertType", "title", "message", "read", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated user preferences and active company pointer."
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Multi-tenant company workspaces isolated by memberUids and adminUids."
+    },
+    "/companies/{companyId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Tenant product categories and subcategories."
+    },
+    "/companies/{companyId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Tenant product catalog and stock balances."
+    },
+    "/companies/{companyId}/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Tenant warehouses, branches, stores, and vehicle inventory locations."
+    },
+    "/companies/{companyId}/parties/{partyId}": {
+      "schema": { "$ref": "#/entities/Party" },
+      "description": "Tenant customers and suppliers."
+    },
+    "/companies/{companyId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/BusinessTransaction" },
+      "description": "Tenant sales, purchases, adjustments, exchanges, returns, and payments."
+    },
+    "/companies/{companyId}/transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/StockTransfer" },
+      "description": "Tenant stock transfers between warehouses, branches, stores, and vehicles."
+    },
+    "/companies/{companyId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Tenant team roles and granular permissions."
+    },
+    "/companies/{companyId}/customFields/{fieldId}": {
+      "schema": { "$ref": "#/entities/CustomFieldDef" },
+      "description": "Tenant custom field definitions."
+    },
+    "/companies/{companyId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only tenant audit logs."
+    },
+    "/companies/{companyId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AlertNotification" },
+      "description": "Tenant alerts and notifications."
+    }
+  }
+}

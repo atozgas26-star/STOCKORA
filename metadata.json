@@ -1,0 +1,6 @@
+{
+  "name": "Stockora",
+  "description": "Global multi-company SaaS inventory and business management platform with customizable workspaces, real-time stock tracking, transactions, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

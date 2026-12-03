@@ -1,0 +1,141 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.GoogleAuthHelper
+import com.example.data.StockoraRepository
+import com.example.localization.LocalStockoraStrings
+import com.example.localization.stringsForLanguage
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.MainShellScreen
+import com.example.ui.theme.StockoraTheme
+import com.example.viewmodel.StockoraViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            StockoraRootApp()
+        }
+    }
+}
+
+@Composable
+private fun StockoraRootApp() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var preAuthLanguage by remember { mutableStateOf("en") }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        val preStrings = remember(preAuthLanguage) { stringsForLanguage(preAuthLanguage) }
+        CompositionLocalProvider(
+            LocalStockoraStrings provides preStrings,
+            LocalLayoutDirection provides preStrings.layoutDirection
+        ) {
+            StockoraTheme(darkTheme = isSystemInDarkTheme()) {
+                AuthScreen(
+                    selectedLanguageCode = preAuthLanguage,
+                    onLanguageSelected = { preAuthLanguage = it },
+                    onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+                )
+            }
+        }
+    } else {
+        val uid = user.uid
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val credentialManager = remember(context) { CredentialManager.create(context) }
+
+        // Key both composition and ViewModel strictly by authenticated UID
+        key(uid) {
+            val viewModel: StockoraViewModel = viewModel(
+                key = uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        StockoraViewModel(
+                            repository = StockoraRepository(db),
+                            currentUserId = uid,
+                            currentUserEmail = user.email,
+                            currentUserName = user.displayName ?: user.email?.substringBefore("@") ?: "Owner"
+                        )
+                    }
+                }
+            )
+
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val activeCompany = uiState.activeCompany
+            val activeLanguage = uiState.userProfile?.languageCode
+                ?: activeCompany?.languageDefault
+                ?: preAuthLanguage
+            val localizedStrings = remember(activeLanguage) { stringsForLanguage(activeLanguage) }
+
+            val systemDark = isSystemInDarkTheme()
+            val useDarkTheme = when (uiState.userProfile?.themeMode) {
+                "DARK" -> true
+                "LIGHT" -> false
+                else -> activeCompany?.darkThemeDefault ?: systemDark
+            }
+
+            CompositionLocalProvider(
+                LocalStockoraStrings provides localizedStrings,
+                LocalLayoutDirection provides localizedStrings.layoutDirection
+            ) {
+                StockoraTheme(
+                    darkTheme = useDarkTheme,
+                    brandPrimaryHex = activeCompany?.primaryColorHex,
+                    brandSecondaryHex = activeCompany?.secondaryColorHex,
+                    brandAccentHex = activeCompany?.accentColorHex
+                ) {
+                    MainShellScreen(
+                        state = uiState,
+                        viewModel = viewModel,
+                        onSignOut = {
+                            GoogleAuthHelper.signOut(
+                                credentialManager = credentialManager,
+                                scope = scope
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+}

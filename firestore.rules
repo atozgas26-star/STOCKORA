@@ -1,0 +1,771 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== CORE PRIMITIVE HELPERS ====================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'atozgas26@gmail.com' &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTs(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidOptStr(data, key, maxLen) {
+      return !(key in data) ||
+             data[key] == null ||
+             (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidUidList(uids, maxLen) {
+      return uids is list &&
+             uids.size() >= 1 &&
+             uids.size() <= maxLen &&
+             uids[0] is string &&
+             uids[0].size() <= 128;
+    }
+
+    function isValidStrList(items, maxLen) {
+      return items is list &&
+             items.size() <= maxLen &&
+             (items.size() == 0 || (items[0] is string && items[0].size() <= 80));
+    }
+
+    function companyPath(companyId) {
+      return /databases/$(database)/documents/companies/$(companyId);
+    }
+
+    function isCompanyMember(companyId) {
+      return exists(companyPath(companyId)) &&
+             (request.auth.uid in get(companyPath(companyId)).data.memberUids || isSuperAdmin());
+    }
+
+    function isCompanyAdmin(companyId) {
+      return exists(companyPath(companyId)) &&
+             (request.auth.uid in get(companyPath(companyId)).data.adminUids || isSuperAdmin());
+    }
+
+    // ==================== ENTITY VALIDATION BLUEPRINTS ====================
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             isValidOptStr(data, 'email', 160) &&
+             data.languageCode in ['en', 'ar', 'ml', 'ta', 'hi', 'ps'] &&
+             data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
+             isValidOptStr(data, 'activeCompanyId', 128) &&
+             (!('dashboardWidgets' in data) || isValidStrList(data.dashboardWidgets, 20)) &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidCompanyCore(data) {
+      return data.ownerId is string && data.ownerId.size() <= 128 &&
+             isValidUidList(data.memberUids, 50) &&
+             isValidUidList(data.adminUids, 20) &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+             data.businessType in [
+               'LPG_GAS', 'WHOLESALE', 'RETAIL', 'SUPERMARKET', 'WAREHOUSE',
+               'DISTRIBUTION', 'MANUFACTURING', 'HARDWARE', 'AUTO_PARTS',
+               'MEDICAL_SUPPLY', 'GENERAL'
+             ] &&
+             data.country is string && data.country.size() >= 2 && data.country.size() <= 80 &&
+             data.currencyCode is string && data.currencyCode.size() >= 2 && data.currencyCode.size() <= 8 &&
+             data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 8 &&
+             data.languageDefault in ['en', 'ar', 'ml', 'ta', 'hi', 'ps'] &&
+             data.planTier in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE'] &&
+             data.subscriptionStatus in ['TRIAL', 'ACTIVE', 'GRACE', 'SUSPENDED'] &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidCompany(data) {
+      return isValidCompanyCore(data) &&
+             (!('taxRatePercent' in data) || (data.taxRatePercent is number && data.taxRatePercent >= 0 && data.taxRatePercent <= 100)) &&
+             (!('primaryColorHex' in data) || (data.primaryColorHex is string && data.primaryColorHex.size() <= 16)) &&
+             (!('secondaryColorHex' in data) || (data.secondaryColorHex is string && data.secondaryColorHex.size() <= 16)) &&
+             (!('accentColorHex' in data) || (data.accentColorHex is string && data.accentColorHex.size() <= 16)) &&
+             (!('dashboardWidgets' in data) || isValidStrList(data.dashboardWidgets, 20));
+    }
+
+    function isValidCategory(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             isValidOptStr(data, 'parentCategoryId', 128) &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             isValidOptStr(data, 'description', 300) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidProduct(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+             data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64 &&
+             isValidOptStr(data, 'barcode', 80) &&
+             isValidOptStr(data, 'qrCode', 160) &&
+             isValidOptStr(data, 'categoryId', 128) &&
+             isValidOptStr(data, 'categoryName', 80) &&
+             data.stockModel in ['QUANTITY', 'UNIT', 'WEIGHT', 'VOLUME', 'SERIAL', 'BATCH', 'EXCHANGE'] &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24 &&
+             data.purchasePrice is number && data.purchasePrice >= 0 && data.purchasePrice <= 1000000000 &&
+             data.sellingPrice is number && data.sellingPrice >= 0 && data.sellingPrice <= 1000000000 &&
+             (!('taxRatePercent' in data) || (data.taxRatePercent is number && data.taxRatePercent >= 0 && data.taxRatePercent <= 100)) &&
+             data.currentStock is number && data.currentStock >= -1000000 && data.currentStock <= 100000000 &&
+             (!('emptyStock' in data) || (data.emptyStock is number && data.emptyStock >= 0 && data.emptyStock <= 100000000)) &&
+             data.minStockLevel is number && data.minStockLevel >= 0 && data.minStockLevel <= 100000000 &&
+             (!('maxStockLevel' in data) || (data.maxStockLevel is number && data.maxStockLevel >= 0 && data.maxStockLevel <= 100000000)) &&
+             (!('reorderLevel' in data) || (data.reorderLevel is number && data.reorderLevel >= 0 && data.reorderLevel <= 100000000)) &&
+             isValidOptStr(data, 'batchNumber', 64) &&
+             isValidOptStr(data, 'serialNumber', 80) &&
+             isValidOptStr(data, 'expiryDateIso', 32) &&
+             (!('customFieldValues' in data) || (data.customFieldValues is map && data.customFieldValues.size() <= 25)) &&
+             data.archived is bool &&
+             isValidOptStr(data, 'imageUri', 500) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidWarehouse(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.code is string && data.code.size() >= 1 && data.code.size() <= 32 &&
+             data.locationType in ['WAREHOUSE', 'BRANCH', 'VEHICLE', 'STORE'] &&
+             isValidOptStr(data, 'address', 300) &&
+             isValidOptStr(data, 'racksInfo', 200) &&
+             data.active is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidParty(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.partyType in ['CUSTOMER', 'SUPPLIER'] &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             isValidOptStr(data, 'phone', 40) &&
+             isValidOptStr(data, 'email', 160) &&
+             isValidOptStr(data, 'address', 300) &&
+             isValidOptStr(data, 'taxId', 64) &&
+             data.balance is number && data.balance >= -1000000000 && data.balance <= 1000000000 &&
+             data.pendingEmptyReturns is number && data.pendingEmptyReturns >= 0 && data.pendingEmptyReturns <= 1000000 &&
+             (!('creditLimit' in data) || (data.creditLimit is number && data.creditLimit >= 0 && data.creditLimit <= 1000000000)) &&
+             isValidOptStr(data, 'notes', 500) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidTransaction(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.txNumber is string && data.txNumber.size() >= 1 && data.txNumber.size() <= 48 &&
+             data.txType in [
+               'SALE', 'PURCHASE', 'ADJUSTMENT', 'RETURN_IN', 'RETURN_OUT',
+               'DAMAGE', 'LOSS', 'EXCHANGE', 'PAYMENT_IN', 'PAYMENT_OUT', 'EXPENSE'
+             ] &&
+             data.paymentMode in ['CASH', 'CREDIT', 'PARTIAL', 'BANK', 'NONE'] &&
+             data.status in ['COMPLETED', 'PENDING_APPROVAL', 'CANCELLED'] &&
+             isValidOptStr(data, 'partyId', 128) &&
+             isValidOptStr(data, 'partyName', 120) &&
+             isValidOptStr(data, 'warehouseId', 128) &&
+             isValidOptStr(data, 'warehouseName', 100) &&
+             data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 1000 &&
+             data.lineItemsCount is int && data.lineItemsCount >= 0 && data.lineItemsCount <= 500 &&
+             data.totalQuantity is number && data.totalQuantity >= -1000000 && data.totalQuantity <= 10000000 &&
+             (!('returnedEmptyQty' in data) || (data.returnedEmptyQty is number && data.returnedEmptyQty >= 0 && data.returnedEmptyQty <= 1000000)) &&
+             (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000)) &&
+             (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000000)) &&
+             (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 1000000000)) &&
+             (!('deliveryCharge' in data) || (data.deliveryCharge is number && data.deliveryCharge >= 0 && data.deliveryCharge <= 1000000000)) &&
+             data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000 &&
+             data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 1000000000 &&
+             data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= 1000000000 &&
+             data.currencyCode is string && data.currencyCode.size() >= 2 && data.currencyCode.size() <= 8 &&
+             isValidOptStr(data, 'notes', 500) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidOptStr(data, 'createdByName', 100) &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidTransfer(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.transferNumber is string && data.transferNumber.size() >= 1 && data.transferNumber.size() <= 48 &&
+             isValidId(data.fromWarehouseId) &&
+             data.fromWarehouseName is string && data.fromWarehouseName.size() >= 1 && data.fromWarehouseName.size() <= 100 &&
+             isValidId(data.toWarehouseId) &&
+             data.toWarehouseName is string && data.toWarehouseName.size() >= 1 && data.toWarehouseName.size() <= 100 &&
+             data.fromWarehouseId != data.toWarehouseId &&
+             isValidId(data.productId) &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140 &&
+             data.sentQuantity is number && data.sentQuantity > 0 && data.sentQuantity <= 10000000 &&
+             data.receivedQuantity is number && data.receivedQuantity >= 0 && data.receivedQuantity <= data.sentQuantity &&
+             data.differenceQuantity is number && data.differenceQuantity >= 0 && data.differenceQuantity <= data.sentQuantity &&
+             data.status in ['PENDING', 'IN_TRANSIT', 'PARTIAL_RECEIVED', 'RECEIVED', 'CANCELLED'] &&
+             isValidOptStr(data, 'notes', 500) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidOptStr(data, 'approvedBy', 128) &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidTeamMember(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             isValidOptStr(data, 'memberUid', 128) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.role in ['OWNER', 'ADMIN', 'MANAGER', 'STAFF', 'CUSTOM'] &&
+             isValidOptStr(data, 'customRoleName', 64) &&
+             isValidStrList(data.permissions, 30) &&
+             data.active is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidCustomField(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.entityType in ['PRODUCT', 'CUSTOMER', 'SUPPLIER', 'TRANSACTION'] &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 64 &&
+             data.fieldType in ['TEXT', 'NUMBER', 'DATE', 'DROPDOWN', 'MULTI_SELECT', 'CHECKBOX'] &&
+             isValidStrList(data.options, 20) &&
+             data.required is bool &&
+             data.visible is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.actorUid is string && data.actorUid == request.auth.uid &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100 &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 64 &&
+             data.module is string && data.module.size() >= 1 && data.module.size() <= 64 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+             isValidTs(data.createdAt);
+    }
+
+    function isValidNotification(data) {
+      return isValidId(data.companyId) &&
+             isValidUidList(data.memberUids, 50) &&
+             data.alertType in ['LOW_STOCK', 'OUT_OF_STOCK', 'APPROVAL', 'TRANSFER', 'PAYMENT', 'SUBSCRIPTION', 'SECURITY', 'SYSTEM'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+             data.read is bool &&
+             isValidTs(data.createdAt) &&
+             isValidTs(data.updatedAt);
+    }
+
+    // ==================== 1. USERS COLLECTION (STRICT PII ISOLATION) ====================
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'languageCode', 'themeMode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'languageCode', 'themeMode', 'activeCompanyId', 'dashboardWidgets', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'languageCode', 'themeMode',
+                         'activeCompanyId', 'dashboardWidgets', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // ==================== 2. MULTI-TENANT COMPANIES ====================
+
+    match /companies/{companyId} {
+      allow list: if isSignedIn() &&
+                     (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+      allow get: if isSignedIn() &&
+                    isValidId(companyId) &&
+                    (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(companyId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       request.auth.uid in incoming().adminUids &&
+                       incoming().keys().hasAll([
+                         'ownerId', 'memberUids', 'adminUids', 'name', 'businessType',
+                         'country', 'currencyCode', 'currencySymbol', 'languageDefault',
+                         'planTier', 'subscriptionStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerId', 'memberUids', 'adminUids', 'name', 'businessType', 'industry',
+                         'country', 'currencyCode', 'currencySymbol', 'timeZone', 'dateFormat',
+                         'languageDefault', 'taxName', 'taxRatePercent', 'taxInclusive', 'invoicePrefix',
+                         'address', 'phone', 'email', 'website', 'registrationNumber', 'logoUri',
+                         'primaryColorHex', 'secondaryColorHex', 'accentColorHex', 'darkThemeDefault',
+                         'enableQrTracking', 'enableExchangeEngine', 'enableFinancialModule',
+                         'planTier', 'subscriptionStatus', 'maxUsers', 'maxProducts', 'maxWarehouses',
+                         'dashboardWidgets', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCompany(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(companyId) &&
+                       isValidCompany(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Platform Super Admin full subscription/status management
+                         isSuperAdmin() ||
+                         // Company Admin workspace configuration & branding update
+                         (
+                           request.auth.uid in existing().adminUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'businessType', 'industry', 'country', 'currencyCode', 'currencySymbol',
+                             'timeZone', 'dateFormat', 'languageDefault', 'taxName', 'taxRatePercent',
+                             'taxInclusive', 'invoicePrefix', 'address', 'phone', 'email', 'website',
+                             'registrationNumber', 'logoUri', 'primaryColorHex', 'secondaryColorHex',
+                             'accentColorHex', 'darkThemeDefault', 'enableQrTracking',
+                             'enableExchangeEngine', 'enableFinancialModule', 'dashboardWidgets',
+                             'planTier', 'subscriptionStatus', 'maxUsers', 'maxProducts', 'maxWarehouses',
+                             'memberUids', 'adminUids', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(companyId) &&
+                       (existing().ownerId == request.auth.uid || isSuperAdmin());
+
+      // -------------------- 2A. CATEGORIES --------------------
+      match /categories/{categoryId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(categoryId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(categoryId) &&
+                         incoming().companyId == companyId &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['companyId', 'memberUids', 'name', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['companyId', 'memberUids', 'name', 'parentCategoryId', 'sortOrder', 'description', 'createdBy', 'createdAt', 'updatedAt']) &&
+                         isValidCategory(incoming()) &&
+                         isCompanyMember(companyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(categoryId) &&
+                         isValidCategory(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCompanyMember(companyId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'parentCategoryId', 'sortOrder', 'description', 'memberUids', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(categoryId) && isCompanyAdmin(companyId);
+      }
+
+      // -------------------- 2B. PRODUCTS --------------------
+      match /products/{productId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(productId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(productId) &&
+                         incoming().companyId == companyId &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'name', 'sku', 'stockModel', 'unit',
+                           'purchasePrice', 'sellingPrice', 'currentStock', 'minStockLevel',
+                           'archived', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'name', 'sku', 'barcode', 'qrCode',
+                           'categoryId', 'categoryName', 'stockModel', 'unit',
+                           'purchasePrice', 'sellingPrice', 'taxRatePercent',
+                           'currentStock', 'emptyStock', 'minStockLevel', 'maxStockLevel', 'reorderLevel',
+                           'batchNumber', 'serialNumber', 'expiryDateIso', 'customFieldValues',
+                           'archived', 'imageUri', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidProduct(incoming()) &&
+                         isCompanyMember(companyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(productId) &&
+                         isValidProduct(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCompanyMember(companyId) && (
+                           // Action: Stock level adjustment / transaction sync
+                           incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'emptyStock', 'updatedAt']) ||
+                           // Action: Full product master edit
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'sku', 'barcode', 'qrCode', 'categoryId', 'categoryName',
+                             'stockModel', 'unit', 'purchasePrice', 'sellingPrice', 'taxRatePercent',
+                             'currentStock', 'emptyStock', 'minStockLevel', 'maxStockLevel', 'reorderLevel',
+                             'batchNumber', 'serialNumber', 'expiryDateIso', 'customFieldValues',
+                             'archived', 'imageUri', 'memberUids', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(productId) && isCompanyAdmin(companyId);
+      }
+
+      // -------------------- 2C. WAREHOUSES & BRANCHES --------------------
+      match /warehouses/{warehouseId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(warehouseId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(warehouseId) &&
+                         incoming().companyId == companyId &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'name', 'code', 'locationType',
+                           'active', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'name', 'code', 'locationType',
+                           'address', 'racksInfo', 'active', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidWarehouse(incoming()) &&
+                         isCompanyAdmin(companyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(warehouseId) &&
+                         isValidWarehouse(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCompanyAdmin(companyId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'code', 'locationType', 'address', 'racksInfo',
+                           'active', 'memberUids', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(warehouseId) && isCompanyAdmin(companyId);
+      }
+
+      // -------------------- 2D. PARTIES (CUSTOMERS & SUPPLIERS) --------------------
+      match /parties/{partyId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(partyId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(partyId) &&
+                         incoming().companyId == companyId &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'partyType', 'name', 'balance',
+                           'pendingEmptyReturns', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'partyType', 'name', 'phone', 'email',
+                           'address', 'taxId', 'balance', 'pendingEmptyReturns', 'creditLimit',
+                           'notes', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidParty(incoming()) &&
+                         isCompanyMember(companyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(partyId) &&
+                         isValidParty(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCompanyMember(companyId) && (
+                           // Action: Balance / exchange update
+                           incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'pendingEmptyReturns', 'updatedAt']) ||
+                           // Action: Full contact edit
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'phone', 'email', 'address', 'taxId', 'balance',
+                             'pendingEmptyReturns', 'creditLimit', 'notes', 'memberUids', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(partyId) && isCompanyAdmin(companyId);
+      }
+
+      // -------------------- 2E. TRANSACTIONS (SALES, PURCHASES, EXCHANGES, ADJUSTMENTS) --------------------
+      match /transactions/{txId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(txId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(txId) &&
+                         incoming().companyId == companyId &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'txNumber', 'txType', 'paymentMode', 'status',
+                           'itemsSummary', 'lineItemsCount', 'totalQuantity', 'totalAmount',
+                           'paidAmount', 'balanceDue', 'currencyCode', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'txNumber', 'txType', 'paymentMode', 'status',
+                           'partyId', 'partyName', 'warehouseId', 'warehouseName', 'itemsSummary',
+                           'lineItemsCount', 'totalQuantity', 'returnedEmptyQty', 'subtotal',
+                           'discountAmount', 'taxAmount', 'deliveryCharge', 'totalAmount',
+                           'paidAmount', 'balanceDue', 'currencyCode', 'notes', 'createdBy',
+                           'createdByName', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTransaction(incoming()) &&
+                         isCompanyMember(companyId);
+
+        // Terminal State Locking: COMPLETED/CANCELLED transactions can only be updated by Company Admin or Super Admin
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(txId) &&
+                         isValidTransaction(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt && (
+                           isSuperAdmin() ||
+                           (
+                             existing().status == 'PENDING_APPROVAL' &&
+                             isCompanyMember(companyId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAmount', 'balanceDue', 'notes', 'updatedAt'])
+                           ) ||
+                           (
+                             isCompanyAdmin(companyId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAmount', 'balanceDue', 'notes', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(txId) && isCompanyAdmin(companyId);
+      }
+
+      // -------------------- 2F. SMART STOCK TRANSFERS --------------------
+      match /transfers/{transferId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(transferId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(transferId) &&
+                         incoming().companyId == companyId &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'transferNumber', 'fromWarehouseId',
+                           'fromWarehouseName', 'toWarehouseId', 'toWarehouseName', 'productId',
+                           'productName', 'sentQuantity', 'receivedQuantity', 'differenceQuantity',
+                           'status', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'transferNumber', 'fromWarehouseId',
+                           'fromWarehouseName', 'toWarehouseId', 'toWarehouseName', 'productId',
+                           'productName', 'sentQuantity', 'receivedQuantity', 'differenceQuantity',
+                           'status', 'notes', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTransfer(incoming()) &&
+                         isCompanyMember(companyId);
+
+        // Terminal State Locking: prevents duplicate receiving once RECEIVED or CANCELLED
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(transferId) &&
+                         isValidTransfer(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt && (
+                           isSuperAdmin() ||
+                           (
+                             existing().status in ['PENDING', 'IN_TRANSIT', 'PARTIAL_RECEIVED'] &&
+                             isCompanyMember(companyId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'receivedQuantity', 'differenceQuantity', 'status', 'approvedBy', 'notes', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(transferId) && isCompanyAdmin(companyId);
+      }
+
+      // -------------------- 2G. TEAM MEMBERS & RBAC ROLES --------------------
+      match /members/{memberId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(memberId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(memberId) &&
+                         incoming().companyId == companyId &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'displayName', 'email', 'role',
+                           'permissions', 'active', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'memberUid', 'displayName', 'email', 'role',
+                           'customRoleName', 'permissions', 'active', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTeamMember(incoming()) &&
+                         isCompanyAdmin(companyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(memberId) &&
+                         isValidTeamMember(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCompanyAdmin(companyId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'role', 'customRoleName', 'permissions', 'active', 'memberUids', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(memberId) && isCompanyAdmin(companyId);
+      }
+
+      // -------------------- 2H. CUSTOM FIELDS ENGINE --------------------
+      match /customFields/{fieldId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(fieldId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(fieldId) &&
+                         incoming().companyId == companyId &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'entityType', 'label', 'fieldType',
+                           'options', 'required', 'visible', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'entityType', 'label', 'fieldType',
+                           'options', 'required', 'visible', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCustomField(incoming()) &&
+                         isCompanyAdmin(companyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(fieldId) &&
+                         isValidCustomField(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCompanyAdmin(companyId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'label', 'fieldType', 'options', 'required', 'visible', 'memberUids', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(fieldId) && isCompanyAdmin(companyId);
+      }
+
+      // -------------------- 2I. IMMUTABLE AUDIT LOGS --------------------
+      match /auditLogs/{logId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(logId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(logId) &&
+                         incoming().companyId == companyId &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'actorUid', 'actorName',
+                           'action', 'module', 'summary', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'actorUid', 'actorName',
+                           'action', 'module', 'summary', 'createdAt'
+                         ]) &&
+                         isValidAuditLog(incoming()) &&
+                         isCompanyMember(companyId);
+
+        // Strictly append-only audit trail
+        allow update, delete: if false;
+      }
+
+      // -------------------- 2J. NOTIFICATIONS & ALERTS --------------------
+      match /notifications/{notifId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(notifId) &&
+                      (request.auth.uid in resource.data.memberUids || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(notifId) &&
+                         incoming().companyId == companyId &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'companyId', 'memberUids', 'alertType', 'title', 'message',
+                           'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'companyId', 'memberUids', 'alertType', 'title', 'message',
+                           'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidNotification(incoming()) &&
+                         isCompanyMember(companyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) && isValidId(notifId) &&
+                         isValidNotification(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCompanyMember(companyId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(notifId) && isCompanyAdmin(companyId);
+      }
+    }
+  }
+}
